@@ -2,7 +2,7 @@
 //! TS extension (`extension/pi-gate.ts`) POSTs every `tool_call` to.
 //!
 //! Start it with a pinned workspace root and a shared secret, e.g.
-//! `ADAPTER_PI_BRIDGE_TOKEN=$(openssl rand -hex 32) pi_bridge --workspace-root /path/to/project`,
+//! `ADAPTER_PI_BRIDGE_TOKEN=$(openssl rand -hex 32) ras-pi-bridge --workspace-root /path/to/project`,
 //! and give Pi the same `ADAPTER_PI_BRIDGE_TOKEN`.
 //!
 //! - Refuses to start without a token of at least 32 characters: without

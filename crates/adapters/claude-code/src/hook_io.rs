@@ -2,7 +2,9 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use gate_pipeline::{apply_replace, args, read_existing_for_edit, Proposal, ToolCall};
+use gate_pipeline::{
+    apply_replace, args, completed, read_existing_for_edit, CompletedWrite, Expectation, Proposal, ToolCall,
+};
 use host::GatePolicy;
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +29,31 @@ pub struct HookInput {
     pub tool_input: serde_json::Value,
     #[serde(default)]
     pub tool_use_id: String,
+    /// Present on `PostToolUse` only.
+    #[serde(default)]
+    pub tool_response: serde_json::Value,
+}
+
+/// Claude Code's `PostToolUse` output: `decision: "block"` feeds `reason`
+/// back to Claude, and `systemMessage` warns the user. The tool has
+/// already run; this cannot undo it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PostHookOutput {
+    pub decision: String,
+    pub reason: String,
+    #[serde(rename = "systemMessage")]
+    pub system_message: String,
+}
+
+impl PostHookOutput {
+    pub fn violation(reason: impl Into<String>) -> Self {
+        let reason = reason.into();
+        Self {
+            decision: "block".into(),
+            system_message: format!("rust-agentic-sandbox: {reason}"),
+            reason: format!("{reason}. Stop and tell the user; do not retry the write."),
+        }
+    }
 }
 
 /// Claude Code's `PreToolUse` hook output (code.claude.com/docs/en/hooks.md):
@@ -162,6 +189,32 @@ pub fn to_tool_call(input: &HookInput, policy: &GatePolicy) -> anyhow::Result<To
     Ok(call)
 }
 
+/// Maps a `PostToolUse` payload for a file-writing tool to the write that
+/// should now be on disk. `None` for tools that don't write files.
+pub fn to_completed_write(input: &HookInput) -> anyhow::Result<Option<CompletedWrite>> {
+    let ti = &input.tool_input;
+    let name = input.tool_name.as_str();
+    let write = match name {
+        "Write" => completed(
+            args::str_field(ti, "file_path", name)?,
+            Expectation::FullContent(args::str_field(ti, "content", name)?.to_string()),
+        ),
+        "Edit" => completed(
+            args::str_field(ti, "file_path", name)?,
+            Expectation::Contains(vec![args::str_field(ti, "new_string", name)?.to_string()]),
+        ),
+        "MultiEdit" => {
+            let edits = ti.get("edits").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let snippets =
+                edits.iter().filter_map(|e| args::opt_str_field(e, "new_string").map(str::to_string)).collect();
+            completed(args::str_field(ti, "file_path", name)?, Expectation::Contains(snippets))
+        }
+        "NotebookEdit" => completed(args::str_field(ti, "notebook_path", name)?, Expectation::Unknown),
+        _ => return Ok(None),
+    };
+    Ok(Some(write))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +236,7 @@ mod tests {
             tool_name: tool_name.to_string(),
             tool_input,
             tool_use_id: "toolu_test".to_string(),
+            tool_response: serde_json::Value::Null,
         }
     }
 
@@ -275,5 +329,29 @@ mod tests {
             to_tool_call(&input_with("TodoWrite", ws.path(), serde_json::json!({})), &p).unwrap(),
             ToolCall::KnownSafe
         ));
+    }
+
+    #[test]
+    fn post_tool_use_payloads_map_to_completed_writes() {
+        let (ws, _st, _p) = fx();
+        let w = to_completed_write(&input_with(
+            "Write",
+            ws.path(),
+            serde_json::json!({ "file_path": "a", "content": "x" }),
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(w.expect, Expectation::FullContent("x".into()));
+        let e = to_completed_write(&input_with(
+            "MultiEdit",
+            ws.path(),
+            serde_json::json!({ "file_path": "a", "edits": [{ "old_string": "o", "new_string": "n" }] }),
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(e.expect, Expectation::Contains(vec!["n".into()]));
+        assert!(to_completed_write(&input_with("Bash", ws.path(), serde_json::json!({ "command": "ls" })))
+            .unwrap()
+            .is_none());
     }
 }

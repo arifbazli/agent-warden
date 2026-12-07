@@ -8,7 +8,7 @@
 
 mod hook_io;
 
-pub use hook_io::{to_tool_call, HookInput, HookOutput};
+pub use hook_io::{to_completed_write, to_tool_call, HookInput, HookOutput};
 
 use audit::AuditStore;
 use host::GatePolicy;
@@ -20,6 +20,18 @@ pub fn handle_hook(input: &HookInput, policy: &GatePolicy, store: &AuditStore) -
     let call = to_tool_call(input, policy)?;
     let decision = gate_pipeline::gate_tool_call(ACTOR, &input.tool_name, call, policy, &input.cwd, store)?;
     Ok(if decision.granted { HookOutput::allow(decision.reason) } else { HookOutput::deny(decision.reason) })
+}
+
+/// Handles one `postToolUse` invocation: re-checks a completed file write.
+/// Returns the violation reason, if any (errors count as violations).
+pub fn handle_post_hook(input: &HookInput, policy: &GatePolicy, store: &AuditStore) -> anyhow::Result<Option<String>> {
+    let write = match to_completed_write(input) {
+        Ok(Some(w)) => w,
+        Ok(None) => return Ok(None),
+        Err(e) => return Ok(Some(format!("post-write check could not run: {e:#}"))),
+    };
+    let outcome = gate_pipeline::post_check_write(ACTOR, &input.tool_name, &write, policy, &input.cwd, store)?;
+    Ok((!outcome.ok).then_some(outcome.reason))
 }
 
 #[cfg(test)]
@@ -36,7 +48,14 @@ mod tests {
     }
 
     fn input(tool: &str, cwd: &str, args: serde_json::Value) -> HookInput {
-        HookInput { session_id: "s".into(), timestamp: 0, cwd: cwd.into(), tool_name: tool.into(), tool_args: args }
+        HookInput {
+            session_id: "s".into(),
+            timestamp: 0,
+            cwd: cwd.into(),
+            tool_name: tool.into(),
+            tool_args: args,
+            tool_result: serde_json::Value::Null,
+        }
     }
 
     #[test]
@@ -78,5 +97,15 @@ mod tests {
         let (_ws, _st, p, store) = fx();
         let root = p.workspace_root().display().to_string();
         assert!(handle_hook(&input("apply_patch", &root, serde_json::json!({})), &p, &store).unwrap().is_deny());
+    }
+
+    #[test]
+    fn post_hook_flags_content_mismatch() {
+        let (_ws, _st, p, store) = fx();
+        let root = p.workspace_root().display().to_string();
+        std::fs::write(p.workspace_root().join("c.txt"), "on disk").unwrap();
+        let mk = |text: &str| input("create", &root, serde_json::json!({ "path": "c.txt", "file_text": text }));
+        assert_eq!(handle_post_hook(&mk("on disk"), &p, &store).unwrap(), None);
+        assert!(handle_post_hook(&mk("approved"), &p, &store).unwrap().is_some());
     }
 }

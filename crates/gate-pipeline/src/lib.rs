@@ -10,6 +10,7 @@
 
 mod content_check;
 mod edit;
+mod post_check;
 mod proposal;
 mod review;
 pub mod shell_policy;
@@ -17,6 +18,7 @@ mod tool_call;
 
 pub use content_check::check_content;
 pub use edit::read_existing_for_edit;
+pub use post_check::{completed, post_check_write, CompletedWrite, Expectation, PostCheckOutcome};
 pub use proposal::Proposal;
 pub use review::review;
 pub use tool_call::{apply_replace, args, gate_tool_call, GateDecision, ToolCall};

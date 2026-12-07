@@ -15,3 +15,11 @@ serde_json = "1.0.151"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[[bin]]
+name = "ras-claude-pre-tool-use"
+path = "src/bin/pre_tool_use.rs"
+
+[[bin]]
+name = "ras-claude-post-tool-use"
+path = "src/bin/post_tool_use.rs"

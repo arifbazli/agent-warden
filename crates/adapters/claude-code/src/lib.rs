@@ -12,7 +12,7 @@
 
 mod hook_io;
 
-pub use hook_io::{to_tool_call, HookInput, HookOutput, HookSpecificOutput};
+pub use hook_io::{to_completed_write, to_tool_call, HookInput, HookOutput, HookSpecificOutput, PostHookOutput};
 
 use audit::AuditStore;
 use host::GatePolicy;
@@ -24,6 +24,24 @@ pub fn handle_hook(input: &HookInput, policy: &GatePolicy, store: &AuditStore) -
     let call = to_tool_call(input, policy)?;
     let decision = gate_pipeline::gate_tool_call(ACTOR, &input.tool_name, call, policy, &input.cwd, store)?;
     Ok(if decision.granted { HookOutput::allow(decision.reason) } else { HookOutput::deny(decision.reason) })
+}
+
+/// Handles one `PostToolUse` invocation: re-checks a completed file write.
+/// Returns `Some(output)` only on a violation (the binary prints nothing
+/// otherwise). Errors are reported as violations — a post-check that can't
+/// run must not look like a pass.
+pub fn handle_post_hook(
+    input: &HookInput,
+    policy: &GatePolicy,
+    store: &AuditStore,
+) -> anyhow::Result<Option<PostHookOutput>> {
+    let write = match to_completed_write(input) {
+        Ok(Some(w)) => w,
+        Ok(None) => return Ok(None),
+        Err(e) => return Ok(Some(PostHookOutput::violation(format!("post-write check could not run: {e:#}")))),
+    };
+    let outcome = gate_pipeline::post_check_write(ACTOR, &input.tool_name, &write, policy, &input.cwd, store)?;
+    Ok((!outcome.ok).then(|| PostHookOutput::violation(outcome.reason)))
 }
 
 #[cfg(test)]
@@ -56,6 +74,7 @@ mod tests {
             tool_name: tool.into(),
             tool_input,
             tool_use_id: format!("toolu-{}", f.ws.path().display()),
+            tool_response: serde_json::Value::Null,
         }
     }
 
@@ -173,5 +192,24 @@ mod tests {
         )
         .unwrap();
         assert!(!out.is_deny());
+    }
+
+    #[test]
+    fn post_hook_is_silent_on_match_and_blocks_on_mismatch() {
+        let f = fx();
+        let file = f.policy.workspace_root().join("w.txt");
+        std::fs::write(&file, "approved").unwrap();
+        let mk =
+            |content: &str| input(&f, "Write", &root(&f), serde_json::json!({ "file_path": file, "content": content }));
+        assert_eq!(handle_post_hook(&mk("approved"), &f.policy, &f.store).unwrap(), None);
+        let out = handle_post_hook(&mk("something else"), &f.policy, &f.store).unwrap().unwrap();
+        assert_eq!(out.decision, "block");
+        assert!(handle_post_hook(
+            &input(&f, "Bash", &root(&f), serde_json::json!({ "command": "ls" })),
+            &f.policy,
+            &f.store
+        )
+        .unwrap()
+        .is_none());
     }
 }

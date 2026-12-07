@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gate_pipeline::{args, read_existing_for_edit, Proposal, ToolCall};
+use gate_pipeline::{args, completed, read_existing_for_edit, CompletedWrite, Expectation, Proposal, ToolCall};
 use host::GatePolicy;
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,10 @@ pub struct BridgeRequest {
     pub input: serde_json::Value,
     #[serde(default)]
     pub cwd: String,
+    /// `"pre"` (default, from `tool_call`) or `"post"` (from `tool_result`,
+    /// re-checking a completed write).
+    #[serde(default)]
+    pub phase: String,
 }
 
 /// The bridge's own response protocol. This is NOT Pi's actual hook
@@ -145,6 +149,26 @@ pub fn to_tool_call(
         _ => ToolCall::Unknown,
     };
     Ok(call)
+}
+
+/// Maps a completed `write`/`edit` to the write that should now be on disk.
+pub fn to_completed_write(tool_name: &str, input: &serde_json::Value) -> anyhow::Result<Option<CompletedWrite>> {
+    let write = match tool_name {
+        "write" => completed(
+            normalize_pi_path(args::str_field(input, "path", tool_name)?),
+            Expectation::FullContent(args::str_field(input, "content", tool_name)?.to_string()),
+        ),
+        "edit" => {
+            let snippets = input
+                .get("edits")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|e| args::opt_str_field(e, "newText").map(str::to_string)).collect())
+                .unwrap_or_default();
+            completed(normalize_pi_path(args::str_field(input, "path", tool_name)?), Expectation::Contains(snippets))
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(write))
 }
 
 #[cfg(test)]

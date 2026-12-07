@@ -59,6 +59,14 @@ pub enum EventKind {
     /// Proposed file content failed a deterministic content check
     /// (size limit, NUL bytes, embedded secret material, ...).
     ContentCheckFlagged,
+    /// After the harness performed an approved write, the target still
+    /// resolved inside the workspace and held the approved content.
+    PostCheckPassed,
+    /// After the harness performed an approved write, the target resolved
+    /// outside the workspace / into a protected path, was missing, or held
+    /// different content (possible TOCTOU race). Detective only — the write
+    /// has already happened.
+    PostCheckViolation,
 }
 
 impl EventKind {
