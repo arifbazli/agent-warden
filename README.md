@@ -9,7 +9,7 @@ Every file write, edit, read and shell command that Claude Code, GitHub Copilot 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
-  <img alt="Architecture: Claude Code, Copilot CLI and Pi call adapters that feed gate-pipeline (shell policy, path policy, content checks, post-write check). host holds the pinned policy, the lab scope broker and the verdict engine. The attack/defend lab runs research-agent, attacker, defender and verifier. Every stage writes evidence to a hash-chained audit store." src="docs/architecture-light.svg">
+  <img alt="Architecture: Claude Code, Copilot CLI and Pi send every action to the harness gate (shell policy, path policy, content checks, post-write check), which returns allow or deny. The trusted core holds the pinned policy and verdict engine; every step writes evidence to a hash-chained audit store. The attack/defend lab (research-agent, attacker, defender, verifier) logs there too." width="100%" src="docs/architecture-light.svg">
 </picture>
 
 ## Contents
