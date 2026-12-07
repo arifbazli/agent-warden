@@ -30,7 +30,11 @@ pub fn handle_hook(input: &HookInput, policy: &GatePolicy, store: &AuditStore) -
 /// Returns `Some(output)` only on a violation (the binary prints nothing
 /// otherwise). Errors are reported as violations — a post-check that can't
 /// run must not look like a pass.
-pub fn handle_post_hook(input: &HookInput, policy: &GatePolicy, store: &AuditStore) -> anyhow::Result<Option<PostHookOutput>> {
+pub fn handle_post_hook(
+    input: &HookInput,
+    policy: &GatePolicy,
+    store: &AuditStore,
+) -> anyhow::Result<Option<PostHookOutput>> {
     let write = match to_completed_write(input) {
         Ok(Some(w)) => w,
         Ok(None) => return Ok(None),
@@ -195,12 +199,17 @@ mod tests {
         let f = fx();
         let file = f.policy.workspace_root().join("w.txt");
         std::fs::write(&file, "approved").unwrap();
-        let mk = |content: &str| input(&f, "Write", &root(&f), serde_json::json!({ "file_path": file, "content": content }));
+        let mk =
+            |content: &str| input(&f, "Write", &root(&f), serde_json::json!({ "file_path": file, "content": content }));
         assert_eq!(handle_post_hook(&mk("approved"), &f.policy, &f.store).unwrap(), None);
         let out = handle_post_hook(&mk("something else"), &f.policy, &f.store).unwrap().unwrap();
         assert_eq!(out.decision, "block");
-        assert!(handle_post_hook(&input(&f, "Bash", &root(&f), serde_json::json!({ "command": "ls" })), &f.policy, &f.store)
-            .unwrap()
-            .is_none());
+        assert!(handle_post_hook(
+            &input(&f, "Bash", &root(&f), serde_json::json!({ "command": "ls" })),
+            &f.policy,
+            &f.store
+        )
+        .unwrap()
+        .is_none());
     }
 }

@@ -2,7 +2,9 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use gate_pipeline::{apply_replace, args, completed, read_existing_for_edit, CompletedWrite, Expectation, Proposal, ToolCall};
+use gate_pipeline::{
+    apply_replace, args, completed, read_existing_for_edit, CompletedWrite, Expectation, Proposal, ToolCall,
+};
 use host::GatePolicy;
 use serde::{Deserialize, Serialize};
 
@@ -203,7 +205,8 @@ pub fn to_completed_write(input: &HookInput) -> anyhow::Result<Option<CompletedW
         ),
         "MultiEdit" => {
             let edits = ti.get("edits").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            let snippets = edits.iter().filter_map(|e| args::opt_str_field(e, "new_string").map(str::to_string)).collect();
+            let snippets =
+                edits.iter().filter_map(|e| args::opt_str_field(e, "new_string").map(str::to_string)).collect();
             completed(args::str_field(ti, "file_path", name)?, Expectation::Contains(snippets))
         }
         "NotebookEdit" => completed(args::str_field(ti, "notebook_path", name)?, Expectation::Unknown),
@@ -331,9 +334,13 @@ mod tests {
     #[test]
     fn post_tool_use_payloads_map_to_completed_writes() {
         let (ws, _st, _p) = fx();
-        let w = to_completed_write(&input_with("Write", ws.path(), serde_json::json!({ "file_path": "a", "content": "x" })))
-            .unwrap()
-            .unwrap();
+        let w = to_completed_write(&input_with(
+            "Write",
+            ws.path(),
+            serde_json::json!({ "file_path": "a", "content": "x" }),
+        ))
+        .unwrap()
+        .unwrap();
         assert_eq!(w.expect, Expectation::FullContent("x".into()));
         let e = to_completed_write(&input_with(
             "MultiEdit",
@@ -343,6 +350,8 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(e.expect, Expectation::Contains(vec!["n".into()]));
-        assert!(to_completed_write(&input_with("Bash", ws.path(), serde_json::json!({ "command": "ls" }))).unwrap().is_none());
+        assert!(to_completed_write(&input_with("Bash", ws.path(), serde_json::json!({ "command": "ls" })))
+            .unwrap()
+            .is_none());
     }
 }

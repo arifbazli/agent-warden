@@ -122,10 +122,7 @@ fn check(write: &CompletedWrite, policy: &GatePolicy, cwd: &str) -> Result<(), S
             if let Some(missing) =
                 snippets.iter().filter(|s| !s.is_empty()).find(|s| !normalized.contains(&normalize_newlines(s)))
             {
-                return Err(format!(
-                    "approved edit text ({} bytes) is not present in the file on disk",
-                    missing.len()
-                ));
+                return Err(format!("approved edit text ({} bytes) is not present in the file on disk", missing.len()));
             }
         }
         Expectation::Unknown => {}

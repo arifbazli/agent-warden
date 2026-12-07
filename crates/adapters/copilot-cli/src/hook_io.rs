@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use gate_pipeline::{apply_replace, args, completed, read_existing_for_edit, CompletedWrite, Expectation, Proposal, ToolCall};
+use gate_pipeline::{
+    apply_replace, args, completed, read_existing_for_edit, CompletedWrite, Expectation, Proposal, ToolCall,
+};
 use host::GatePolicy;
 use serde::{Deserialize, Serialize};
 
@@ -130,7 +132,8 @@ pub fn to_completed_write(input: &HookInput) -> anyhow::Result<Option<CompletedW
     let path = args::opt_str_field(&a, "path").or_else(|| args::opt_str_field(&a, "file_path"));
     let Some(path) = path else { return Ok(None) };
     let expect = match input.tool_name.as_str() {
-        "create" | "write" => match args::opt_str_field(&a, "file_text").or_else(|| args::opt_str_field(&a, "content")) {
+        "create" | "write" => match args::opt_str_field(&a, "file_text").or_else(|| args::opt_str_field(&a, "content"))
+        {
             Some(c) => Expectation::FullContent(c.to_string()),
             None => Expectation::Unknown,
         },
@@ -222,9 +225,13 @@ mod tests {
 
     #[test]
     fn post_tool_use_payloads_map_to_completed_writes() {
-        let w = to_completed_write(&input_with("create", serde_json::json!({ "path": "a", "file_text": "x" }))).unwrap().unwrap();
+        let w = to_completed_write(&input_with("create", serde_json::json!({ "path": "a", "file_text": "x" })))
+            .unwrap()
+            .unwrap();
         assert_eq!(w.expect, Expectation::FullContent("x".into()));
-        let e = to_completed_write(&input_with("edit", serde_json::json!({ "path": "a", "new_str": "n" }))).unwrap().unwrap();
+        let e = to_completed_write(&input_with("edit", serde_json::json!({ "path": "a", "new_str": "n" })))
+            .unwrap()
+            .unwrap();
         assert_eq!(e.expect, Expectation::Contains(vec!["n".into()]));
         assert!(to_completed_write(&input_with("bash", serde_json::json!({ "command": "ls" }))).unwrap().is_none());
     }
