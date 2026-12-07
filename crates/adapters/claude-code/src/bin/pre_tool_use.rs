@@ -1,7 +1,7 @@
 //! Claude Code `PreToolUse` hook entry point.
 //!
 //! Configure it in the hook command with a pinned root, e.g.
-//! `pre_tool_use --workspace-root "$CLAUDE_PROJECT_DIR"` (see README).
+//! `ras-claude-pre-tool-use --workspace-root "$CLAUDE_PROJECT_DIR"` (see README).
 //!
 //! On a grant the hook prints nothing and exits 0, so Claude Code's own
 //! permission rules and prompts still apply — the gate is an extra layer,

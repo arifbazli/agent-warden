@@ -1,101 +1,194 @@
 # rust-agentic-sandbox
 
-A trusted Rust orchestrator that puts AI coding agents and AI security agents behind the same deterministic gate: it intercepts every file write, edit, and shell command an agent proposes, runs it through a capability-scoped sandbox, and lets a non-LLM verdict engine — never the model itself — decide what happens.
+[![CI](https://github.com/arifbazli/rust-agentic-sandbox/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/arifbazli/rust-agentic-sandbox/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-## Architecture
+**A deterministic security gate for AI coding agents, and a scoped attack/defend lab, in Rust.**
 
-```mermaid
-flowchart TB
-    CC[Claude Code] --> GP[gate-pipeline]
-    CP[Copilot CLI] --> GP
-    PI[Pi] --> GP
-    RA[Research Agent] --> ATK[Attacker]
-    ATK <--> DEF[Defender]
-    GP --> AUDIT[(Audit Log)]
-    ATK --> AUDIT
-    DEF --> AUDIT
-    AUDIT --> GV{{host::gate_verdict}}
-    AUDIT --> VER{{verifier}}
-```
+Every file write, edit, read and shell command that Claude Code, GitHub Copilot CLI or Pi proposes is checked by plain Rust code before it runs, and every decision is written to a tamper-evident audit log. No language model is ever asked whether something is safe.
 
-## Status
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
+  <img alt="Architecture: Claude Code, Copilot CLI and Pi call adapters that feed gate-pipeline (shell policy, path policy, content checks, post-write check). host holds the pinned policy, the lab scope broker and the verdict engine. The attack/defend lab runs research-agent, attacker, defender and verifier. Every stage writes evidence to a hash-chained audit store." src="docs/architecture-light.svg">
+</picture>
 
-Both halves (harness gate, attack/defend lab) are wired end to end; `cargo test --workspace` runs 124 tests (many table-driven), plus property tests for path resolution and the shell lexer.
+## Contents
 
-**Harness gate** — every tool call from Claude Code, Copilot CLI and Pi goes through one shared decision path (`gate_pipeline::gate_tool_call`):
+- [Why](#why)
+- [How a tool call is decided](#how-a-tool-call-is-decided)
+- [What the gate checks](#what-the-gate-checks)
+- [The attack/defend lab](#the-attackdefend-lab)
+- [Getting started](#getting-started)
+- [Connecting your agent](#connecting-your-agent)
+- [Configuration](#configuration)
+- [Security model](#security-model)
+- [Repository layout](#repository-layout)
+- [Development](#development)
+- [License](#license)
 
-| Tool kind | Check |
+## Why
+
+Coding agents act on your machine with your permissions. Permission prompts get clicked through, and asking a model to judge whether a command is safe just moves the risk around. This project puts a small, auditable, rule-based gate between the agent and your system:
+
+- **Deterministic.** Allow and deny come from Rust code you can read and test, never from a model ([CONTEXT.md §1](CONTEXT.md#1-verdict-authority)).
+- **Default-deny.** Unknown tools, programs and paths are refused ([§2](CONTEXT.md#2-capability-default-deny)).
+- **The same rules for every agent.** All three adapters share one decision path ([§7](CONTEXT.md#7-harness-adapter-parity)).
+- **Evidence, not vibes.** Every decision is logged in full to a hash-chained store ([§5](CONTEXT.md#5-deterministic-instrumentation)).
+
+## How a tool call is decided
+
+1. The agent proposes a tool call, and its harness runs a hook (Claude Code, Copilot CLI) or an extension (Pi).
+2. The **adapter** turns the harness-specific payload into a common proposal. It changes the format, never the rules.
+3. **gate-pipeline** checks the proposal and logs evidence for each stage.
+4. **host** reads that evidence and returns *allow* or *deny*. Any error, missing configuration or unreachable component counts as a deny.
+5. On *allow*, the hook stays silent so the harness's own permission prompts still apply. On *deny*, the agent gets the exact reason.
+6. After a write runs, a **post-write check** confirms the file landed inside the workspace with the approved content, and flags it if not.
+
+## What the gate checks
+
+| Proposal | Checks |
 |---|---|
-| Shell commands | Parsed by a conservative shell lexer, then a **program allowlist** with per-program argument rules (no recursive `rm`, no forced/deleting `git push`, no `git config`/`-c`, no `find -delete/-exec`, no `cargo install/publish`, …). Interpreters, network tools and wrappers (`sh`, `python`, `curl`, `env`, `xargs`, `sudo`, …), substitutions, subshells, heredocs and brace expansion are rejected. Every path argument and redirection target is checked, including real glob expansion. |
-| File writes/edits | Path must resolve (symlinks, `..`, not-yet-existing directories) inside the pinned workspace root and outside the **protected paths** (`.git`, `.claude`, `.pi`, `.copilot`, `.github`, `.vscode`, `.idea`, `.devcontainer`, `.audit`, `.cargo/config*`, `.envrc`). Reconstructed content must pass size, binary and secret-material checks. |
-| File reads/searches | Path must resolve inside the workspace root. |
-| Anything else (`WebFetch`, MCP tools, new tools, …) | **Denied** unless the operator lists it in `allowed_ungated_tools`. |
+| **Shell command** | Parsed by a conservative shell lexer. Command substitution, subshells, heredocs, process substitution and brace expansion are rejected. Only allowlisted programs run, each with its own argument rules: no recursive `rm`, no forced or deleting `git push`, no `git config` / `git -c`, no `find -delete` / `-exec`, no `cargo install` / `publish`. Every path argument, redirect and glob match is path-checked, and `cd` is tracked. |
+| **File write / edit** | The path must resolve (following symlinks and `..`, including directories that don't exist yet) inside the pinned workspace root, and outside the protected paths. The full resulting content is rebuilt for edits and checked for size, binary data and secret material. |
+| **File read / search** | The path must resolve inside the workspace root. |
+| **After a write** | The target is re-resolved and its content compared with what was approved. This catches writes redirected by a symlink swap between check and write. |
+| **Anything else** | Denied (web fetches, MCP tools, new tools, …) unless you list the tool in `allowed_ungated_tools`. |
 
-**Lab** — a real `wasmtime`/WASI Preview 1 execution engine (fuel- and memory-limited) runs a synthetic proving technique, so the verifier can produce `Detected`/`Missed`; real Atomic Red Team techniques (fetched from a pinned commit) are still `Blocked` at execution. Techniques without a real detector get an explicit `Inconclusive` verdict rather than a circular "detected".
+**Protected paths** can never be written. They hold the harness configuration, VCS internals, CI and audit data, so writing them would let an agent disable its own gate:
+`.git` `.claude` `.pi` `.copilot` `.github` `.vscode` `.idea` `.devcontainer` `.audit` `.cargo/config(.toml)` `.envrc`
 
-**Known gaps / residual risks**
-- Copilot CLI's hook reference still types `toolArgs` as `unknown` for file tools ([copilot-cli#3349](https://github.com/github/copilot-cli/issues/3349)). They are gated when a `path`/`file_path` is present and denied otherwise.
-- Checks run before the harness performs the action, so the filesystem can change in between (TOCTOU). Symlink creation (`ln`) is not on the shell allowlist, which narrows this, but only performing writes inside the broker would close it.
-- Allowed build tools (`cargo build/test/run`) execute workspace code by design.
-- No execution path for real lab techniques yet — see [DESIGN-execution-engine.md](./DESIGN-execution-engine.md).
+**Default shell allowlist.** Common read-only tools (`ls`, `cat`, `grep`, `rg`, `find`, `head`, `diff`, `jq`, …), file tools (`mkdir`, `touch`, `cp`, `mv`, `rm`, `tee`, …), plus `git` and `cargo` with rule sets. Interpreters, network tools and command wrappers (`sh`, `bash`, `python`, `node`, `curl`, `env`, `xargs`, `sudo`, `eval`, …) are not on it. Add programs with `extra_shell_programs`, and keep in mind that each interpreter you add can run anything.
 
-Full policy: [CONTEXT.md](./CONTEXT.md). Full history: [CHANGELOG.md](./CHANGELOG.md).
+## The attack/defend lab
 
-## Quickstart
+A separate pipeline exercises **known, published** techniques against an environment that you declare and own:
 
-Development happens in **GitHub Codespaces** (Code → Codespaces → Create codespace on `main`); the devcontainer installs clippy, rustfmt and the `wasm32-wasip1` target. Locally you need a C linker and `rustup target add wasm32-wasip1`.
+| Stage | Role |
+|---|---|
+| `research-agent` | Ingests Atomic Red Team definitions from a **pinned commit**. It accepts only allowlisted sources and validated technique IDs. |
+| `attacker` | Runs techniques inside a wasmtime/WASI sandbox with fuel and memory limits. What it can reach comes only from `lab/scope.toml`, and the scope rules are enforced in code, not by prompting. |
+| `defender` | Checks real post-conditions. Techniques with no detector are recorded as *unsupported*, never counted as detected. |
+| `verifier` | Turns the logged evidence into a verdict: `Detected`, `Missed`, `Blocked` or `Inconclusive`. |
+
+Today only a synthetic proving technique actually executes. Real Atomic Red Team techniques are native shell commands that WASI can't run as-is, so they are logged and `Blocked`. See [DESIGN-execution-engine.md](DESIGN-execution-engine.md). A scheduled workflow (`lab-loop.yml`) runs the whole chain daily.
+
+## Getting started
+
+**GitHub Codespaces (recommended).** Click *Code → Codespaces → Create codespace on `main`*. The devcontainer installs Rust, clippy, rustfmt and the `wasm32-wasip1` target, and nothing is installed on your machine.
+
+**Locally** you need Rust (stable), a C toolchain, and the WASI target:
 
 ```bash
+rustup target add wasm32-wasip1
+cargo build --release --workspace
 cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all --check
 ```
 
-## Configuring the gate
+The gate binaries end up in `target/release/`:
 
-The gate **never** takes the workspace root from the agent's hook payload. It is pinned by the operator, in order of precedence: a command-line flag, an environment variable, or a config file.
+| Binary | Used by |
+|---|---|
+| `ras-claude-pre-tool-use`, `ras-claude-post-tool-use` | Claude Code hooks |
+| `ras-copilot-pre-tool-use`, `ras-copilot-post-tool-use` | Copilot CLI hooks |
+| `ras-pi-bridge` + [`pi-gate.ts`](crates/adapters/pi/extension/pi-gate.ts) | Pi extension |
 
-| Setting | Flag | Env var | Default |
-|---|---|---|---|
-| Workspace root (required) | `--workspace-root` | `RAS_WORKSPACE_ROOT` | none — the gate denies everything until set |
-| Config file (optional) | `--config` | `RAS_GATE_CONFIG` | none |
-| Audit database | `--audit-db` | `RAS_AUDIT_DB` | `$XDG_STATE_HOME`/`~/.local/state`/`%LOCALAPPDATA%` → `rust-agentic-sandbox/audit.redb` |
-| Audit HMAC key (optional) | — | `RAS_AUDIT_KEY` | unkeyed SHA-256 chain |
-| Answer explicit "allow" (optional) | — | `RAS_GRANT_MODE=allow` | defer to the harness's own prompts |
+## Connecting your agent
 
-The audit database and config file must live **outside** the workspace, or the gate refuses to start. Example config (`~/.config/rust-agentic-sandbox/gate.toml`; unknown keys are an error):
+Every binary needs the **workspace root** (see [Configuration](#configuration)). Without it, they deny everything.
 
-```toml
-extra_shell_programs = ["make", "npm"]   # args are still path-checked
-allowed_ungated_tools = ["WebSearch"]    # tools allowed without any check
-extra_protected_paths = ["deploy/"]      # added to the defaults
-max_write_bytes = 5242880
-```
+### Claude Code
 
-**Claude Code** (`.claude/settings.json` — itself a protected path):
+In `.claude/settings.json`. This file is itself a protected path, so the agent can't edit it:
 
 ```json
-{ "hooks": { "PreToolUse": [ { "matcher": "*", "hooks": [ { "type": "command",
-  "command": "pre_tool_use --workspace-root \"$CLAUDE_PROJECT_DIR\"" } ] } ] } }
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "*", "hooks": [
+        { "type": "command", "command": "ras-claude-pre-tool-use --workspace-root \"$CLAUDE_PROJECT_DIR\"" } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
+        { "type": "command", "command": "ras-claude-post-tool-use --workspace-root \"$CLAUDE_PROJECT_DIR\"" } ] }
+    ]
+  }
+}
 ```
 
-**Copilot CLI**: run `pre_tool_use` from `adapter-copilot-cli` as the `preToolUse` hook, with `--workspace-root`.
+### GitHub Copilot CLI
 
-**Pi**: start the bridge with a shared secret, and install `crates/adapters/pi/extension/pi-gate.ts` into `~/.pi/agent/extensions/`:
+Register `ras-copilot-pre-tool-use` as the `preToolUse` hook and `ras-copilot-post-tool-use` as the `postToolUse` hook, both with `--workspace-root <project>` (see GitHub's [hooks reference](https://docs.github.com/en/copilot/reference/hooks-reference)). Copilot ignores `postToolUse` output, so post-write violations go to the audit log and stderr.
+
+### Pi
 
 ```bash
-export ADAPTER_PI_BRIDGE_TOKEN=$(openssl rand -hex 32)
-pi_bridge --workspace-root /path/to/project &
+export ADAPTER_PI_BRIDGE_TOKEN=$(openssl rand -hex 32)   # shared secret, at least 32 characters
+ras-pi-bridge --workspace-root /path/to/project &
+cp crates/adapters/pi/extension/pi-gate.ts ~/.pi/agent/extensions/
 pi
 ```
 
-On approval, the Claude Code and Copilot CLI hooks print nothing and exit 0, so each harness's own permission rules and prompts still apply (the Pi extension likewise returns "no opinion"). Set `RAS_GRANT_MODE=allow` to make the hooks answer an explicit `"allow"`, which skips those prompts.
+The extension gates `tool_call` and re-checks writes in `tool_result`. If the bridge is down, the token is wrong, or a request times out, the tool call is blocked.
 
-Every adapter fails closed: a missing configuration, unparseable payload, audit-store error or unreachable bridge results in a deny.
+## Configuration
 
-## Contributing
+Settings come from the person who runs the gate, never from the agent's payload. Precedence: **flag > environment variable > config file > default**.
 
-Feature branch + PR against `main`. Required CI: `rustfmt`, `clippy -D warnings`, `cargo test` (Linux and Windows), and `cargo deny` (RustSec advisories, licenses, sources). Third-party actions are pinned to commit SHAs and kept current by Dependabot. No force-push or deletion on `main`.
+| Setting | Flag | Environment | Default |
+|---|---|---|---|
+| Workspace root (**required**) | `--workspace-root` | `RAS_WORKSPACE_ROOT` | none: everything is denied |
+| Config file | `--config` | `RAS_GATE_CONFIG` | none |
+| Audit database | `--audit-db` | `RAS_AUDIT_DB` | `~/.local/state/rust-agentic-sandbox/audit.redb` (`%LOCALAPPDATA%` on Windows) |
+| Audit HMAC key | — | `RAS_AUDIT_KEY` | none (plain SHA-256 chain) |
+| Answer an explicit "allow" | — | `RAS_GRANT_MODE=allow` | off: the hook stays silent so harness prompts still apply |
+| Pi bridge secret / port | — | `ADAPTER_PI_BRIDGE_TOKEN` / `ADAPTER_PI_BRIDGE_PORT` | required / `8787` |
+
+The audit database and the config file must live **outside** the workspace, or the gate refuses to start. Unknown keys in the config file are an error:
+
+```toml
+# ~/.config/rust-agentic-sandbox/gate.toml
+extra_shell_programs  = ["make", "npm"]    # arguments are still path-checked
+allowed_ungated_tools = ["WebSearch"]      # allowed without any check
+extra_protected_paths = ["deploy/"]        # added to the defaults
+max_write_bytes       = 5242880
+```
+
+## Security model
+
+**Guaranteed by the design**
+- The workspace root and policy can't be changed by the agent: they come from operator-controlled flags, environment and files outside the workspace.
+- The agent can't disable the gate or rewrite its evidence through the gated tools: harness configs, `.git`, CI and audit data are protected, and the audit store is hash-chained (HMAC-keyed if `RAS_AUDIT_KEY` is set).
+- Every failure mode denies.
+
+**Residual risks (known and accepted)**
+- **Check-then-write gap.** Checks run before the harness acts, so the filesystem can change in between. `ln` isn't on the shell allowlist, and the post-write check detects writes that landed elsewhere, but it can't undo them, and a swap that is reverted before the check runs goes unnoticed.
+- **Build tools run code.** `cargo build`, `cargo test` and `cargo run` execute workspace code by design.
+- **Copilot file tools.** Their argument format is undocumented upstream ([copilot-cli#3349](https://github.com/github/copilot-cli/issues/3349)). They are checked when a `path` is present and denied otherwise.
+
+Full policy: [CONTEXT.md](CONTEXT.md). Change history: [CHANGELOG.md](CHANGELOG.md).
+
+## Repository layout
+
+| Crate | Responsibility |
+|---|---|
+| [`host`](crates/host) | Trusted core: `GatePolicy`, path resolution, the lab scope broker, the gate verdict engine |
+| [`gate-pipeline`](crates/gate-pipeline) | Shell policy, path and content checks, post-write check, shared adapter decision path |
+| [`audit`](crates/audit) | Append-only redb store with a subject index and hash chain |
+| [`adapters/claude-code`](crates/adapters/claude-code), [`copilot-cli`](crates/adapters/copilot-cli), [`pi`](crates/adapters/pi) | Harness payload translation and hook binaries |
+| [`research-agent`](crates/research-agent) | Pinned Atomic Red Team ingestion |
+| [`lab-agents`](crates/lab-agents) | Attacker (WASI sandbox) and defender |
+| [`verifier`](crates/verifier) | Lab verdicts from structured evidence |
+
+## Development
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check            # advisories, licenses, sources
+```
+
+CI runs all of the above on Linux and Windows for every pull request and every push to `main`. Third-party actions are pinned to commit SHAs and kept current by Dependabot. Work on a feature branch and open a pull request against `main`.
 
 ## License
 

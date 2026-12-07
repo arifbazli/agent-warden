@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gate_pipeline::{apply_replace, args, read_existing_for_edit, Proposal, ToolCall};
+use gate_pipeline::{apply_replace, args, completed, read_existing_for_edit, CompletedWrite, Expectation, Proposal, ToolCall};
 use host::GatePolicy;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,9 @@ pub struct HookInput {
     pub tool_name: String,
     #[serde(alias = "tool_input")]
     pub tool_args: serde_json::Value,
+    /// Present on `postToolUse` only.
+    #[serde(default)]
+    pub tool_result: serde_json::Value,
 }
 
 /// Copilot CLI's flat `preToolUse` output. Only `"allow"`/`"deny"` are
@@ -120,6 +123,26 @@ pub fn to_tool_call(input: &HookInput, policy: &GatePolicy) -> anyhow::Result<To
     Ok(call)
 }
 
+/// Maps a `postToolUse` payload for a file-writing tool to the write that
+/// should now be on disk (same field conventions as `to_tool_call`).
+pub fn to_completed_write(input: &HookInput) -> anyhow::Result<Option<CompletedWrite>> {
+    let a = resolve_tool_args(&input.tool_args)?;
+    let path = args::opt_str_field(&a, "path").or_else(|| args::opt_str_field(&a, "file_path"));
+    let Some(path) = path else { return Ok(None) };
+    let expect = match input.tool_name.as_str() {
+        "create" | "write" => match args::opt_str_field(&a, "file_text").or_else(|| args::opt_str_field(&a, "content")) {
+            Some(c) => Expectation::FullContent(c.to_string()),
+            None => Expectation::Unknown,
+        },
+        "edit" | "str_replace" | "str_replace_editor" => match args::opt_str_field(&a, "new_str") {
+            Some(n) => Expectation::Contains(vec![n.to_string()]),
+            None => Expectation::Unknown,
+        },
+        _ => return Ok(None),
+    };
+    Ok(Some(completed(path, expect)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +161,7 @@ mod tests {
             cwd: String::new(),
             tool_name: tool_name.to_string(),
             tool_args,
+            tool_result: serde_json::Value::Null,
         }
     }
 
@@ -194,5 +218,14 @@ mod tests {
         for t in ["apply_patch", "web_fetch", "github-mcp-server/create_issue"] {
             assert!(matches!(to_tool_call(&input_with(t, serde_json::json!({})), &p).unwrap(), ToolCall::Unknown));
         }
+    }
+
+    #[test]
+    fn post_tool_use_payloads_map_to_completed_writes() {
+        let w = to_completed_write(&input_with("create", serde_json::json!({ "path": "a", "file_text": "x" }))).unwrap().unwrap();
+        assert_eq!(w.expect, Expectation::FullContent("x".into()));
+        let e = to_completed_write(&input_with("edit", serde_json::json!({ "path": "a", "new_str": "n" }))).unwrap().unwrap();
+        assert_eq!(e.expect, Expectation::Contains(vec!["n".into()]));
+        assert!(to_completed_write(&input_with("bash", serde_json::json!({ "command": "ls" }))).unwrap().is_none());
     }
 }

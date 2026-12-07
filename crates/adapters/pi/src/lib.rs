@@ -9,7 +9,7 @@
 
 mod hook_io;
 
-pub use hook_io::{normalize_pi_path, to_tool_call, BridgeDecision, BridgeRequest};
+pub use hook_io::{normalize_pi_path, to_completed_write, to_tool_call, BridgeDecision, BridgeRequest};
 
 use audit::AuditStore;
 use host::GatePolicy;
@@ -21,6 +21,11 @@ pub const MIN_TOKEN_LEN: usize = 32;
 
 /// Handles one intercepted `tool_call` event end to end.
 pub fn handle_hook(request: &BridgeRequest, policy: &GatePolicy, store: &AuditStore) -> anyhow::Result<BridgeDecision> {
+    match request.phase.as_str() {
+        "" | "pre" => {}
+        "post" => return handle_post(request, policy, store),
+        other => return Ok(BridgeDecision::denied(format!("unknown phase {other:?}"))),
+    }
     let call = to_tool_call(&request.tool_name, &request.input, &request.cwd, policy)?;
     let decision = gate_pipeline::gate_tool_call(ACTOR, &request.tool_name, call, policy, &request.cwd, store)?;
     Ok(if decision.granted {
@@ -28,6 +33,18 @@ pub fn handle_hook(request: &BridgeRequest, policy: &GatePolicy, store: &AuditSt
     } else {
         BridgeDecision::denied(decision.reason)
     })
+}
+
+/// Post-write re-check for a completed `write`/`edit` (`phase: "post"`).
+/// `granted: false` means a violation the extension must surface.
+fn handle_post(request: &BridgeRequest, policy: &GatePolicy, store: &AuditStore) -> anyhow::Result<BridgeDecision> {
+    let write = match to_completed_write(&request.tool_name, &request.input) {
+        Ok(Some(w)) => w,
+        Ok(None) => return Ok(BridgeDecision::granted("no file write to verify")),
+        Err(e) => return Ok(BridgeDecision::denied(format!("post-write check could not run: {e:#}"))),
+    };
+    let outcome = gate_pipeline::post_check_write(ACTOR, &request.tool_name, &write, policy, &request.cwd, store)?;
+    Ok(if outcome.ok { BridgeDecision::granted(outcome.reason) } else { BridgeDecision::denied(outcome.reason) })
 }
 
 /// Constant-time comparison for the bridge token.
@@ -53,7 +70,7 @@ mod tests {
     }
 
     fn req(tool: &str, cwd: &str, input: serde_json::Value) -> BridgeRequest {
-        BridgeRequest { tool_name: tool.into(), input, cwd: cwd.into() }
+        BridgeRequest { tool_name: tool.into(), input, cwd: cwd.into(), phase: String::new() }
     }
 
     #[test]
@@ -108,5 +125,20 @@ mod tests {
         assert!(token_matches("abc", "abc"));
         assert!(!token_matches("abc", "abd"));
         assert!(!token_matches("abc", "ab"));
+    }
+
+    #[test]
+    fn post_phase_verifies_completed_writes() {
+        let (_ws, _st, p, store) = fx();
+        let root = p.workspace_root().display().to_string();
+        std::fs::write(p.workspace_root().join("f.txt"), "done").unwrap();
+        let mk = |content: &str| BridgeRequest {
+            tool_name: "write".into(),
+            input: serde_json::json!({ "path": "f.txt", "content": content }),
+            cwd: root.clone(),
+            phase: "post".into(),
+        };
+        assert!(handle_hook(&mk("done"), &p, &store).unwrap().granted);
+        assert!(!handle_hook(&mk("other"), &p, &store).unwrap().granted);
     }
 }

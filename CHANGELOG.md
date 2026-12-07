@@ -9,6 +9,26 @@ yet cut a release.
 
 ## [Unreleased]
 
+### 2026-12-07 — post-write check, binary names, README
+
+- **Post-write integrity check** (detective control for the check-then-write
+  gap): after an approved write runs, `gate_pipeline::post_check_write`
+  re-resolves the target and verifies it is still inside the workspace,
+  outside protected paths, and holds the approved content (exact for full
+  writes, inserted snippets for edits). Logged as
+  `PostCheckPassed`/`PostCheckViolation`. Wired into every adapter:
+  Claude Code `PostToolUse` (`decision: "block"` + `systemMessage`),
+  Copilot CLI `postToolUse` (audit log + stderr; Copilot ignores output),
+  and Pi `tool_result` (marks the result as an error). It detects; it
+  cannot undo a write that already happened.
+- **Breaking:** hook binaries renamed to unique names. Both adapters used to
+  build `pre_tool_use`, which collided in `target/`:
+  `ras-claude-pre-tool-use`, `ras-claude-post-tool-use`,
+  `ras-copilot-pre-tool-use`, `ras-copilot-post-tool-use`, `ras-pi-bridge`.
+- README rewritten from scratch; the Mermaid diagram is replaced by a
+  hand-built SVG architecture diagram with light and dark variants
+  (`docs/architecture-{light,dark}.svg`).
+
 ### 2026-12-07 — security audit fixes
 
 **Breaking:** adapters now require an operator-pinned workspace root
