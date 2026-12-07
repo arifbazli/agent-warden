@@ -2,8 +2,8 @@
 //! (detective control for the check-then-write gap — see
 //! `gate_pipeline::post_check_write`).
 //!
-//! Configure with the same pinned root as `ras-claude-pre-tool-use`, e.g.
-//! `ras-claude-post-tool-use --workspace-root "$CLAUDE_PROJECT_DIR"`.
+//! Configure with the same pinned root as `warden-claude-pre-tool-use`, e.g.
+//! `warden-claude-post-tool-use --workspace-root "$CLAUDE_PROJECT_DIR"`.
 //!
 //! On a pass it prints nothing. On a violation — or if the check can't run
 //! at all — it prints `{"decision":"block", ...}` so Claude is told to stop

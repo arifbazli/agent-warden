@@ -9,6 +9,18 @@ yet cut a release.
 
 ## [Unreleased]
 
+### 2026-12-07 — renamed to agent-warden
+
+- **Breaking:** repository renamed `rust-agentic-sandbox` → `agent-warden`
+  (GitHub redirects the old URL). Everything that carried the old name or
+  its `ras` abbreviation follows:
+  - binaries `ras-*` → `warden-*` (e.g. `warden-claude-pre-tool-use`);
+  - env vars `RAS_*` → `WARDEN_*`, `ADAPTER_PI_BRIDGE_*` → `WARDEN_PI_BRIDGE_*`;
+  - Pi bridge header `x-ras-bridge-token` → `x-warden-bridge-token`;
+  - default audit log folder `…/rust-agentic-sandbox/` → `…/agent-warden/`.
+    To keep an existing log: `mv ~/.local/state/rust-agentic-sandbox ~/.local/state/agent-warden`.
+- README shortened to the essentials.
+
 ### 2026-12-07 — dependency majors
 
 - wasmtime 48 → 51.0.1 (51.0.0 has RUSTSEC-2026-0648), hmac 0.12 → 0.13,

@@ -31,7 +31,7 @@ pub struct HookInput {
 
 /// Copilot CLI's flat `preToolUse` output. Only `"allow"`/`"deny"` are
 /// produced (never `"ask"` or `modifiedArgs`), and the binary only prints
-/// `"allow"` when `RAS_GRANT_MODE=allow`.
+/// `"allow"` when `WARDEN_GRANT_MODE=allow`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HookOutput {
     #[serde(rename = "permissionDecision")]

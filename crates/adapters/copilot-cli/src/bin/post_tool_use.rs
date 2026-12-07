@@ -2,7 +2,7 @@
 //! (detective control for the check-then-write gap — see
 //! `gate_pipeline::post_check_write`).
 //!
-//! Configure with the same pinned root as `ras-copilot-pre-tool-use`. Copilot CLI
+//! Configure with the same pinned root as `warden-copilot-pre-tool-use`. Copilot CLI
 //! ignores `postToolUse` output, so a violation is recorded in the audit
 //! store and printed to stderr; it cannot undo a write that already happened.
 
@@ -14,7 +14,7 @@ use host::GatePolicy;
 
 fn main() {
     if let Some(reason) = run() {
-        eprintln!("rust-agentic-sandbox: {reason}");
+        eprintln!("agent-warden: {reason}");
     }
 }
 

@@ -1,7 +1,7 @@
 //! Copilot CLI `preToolUse` hook entry point (stdin JSON → stdout JSON).
 //!
 //! On a grant the hook prints nothing and exits 0, deferring to Copilot
-//! CLI's own permission flow; set `RAS_GRANT_MODE=allow` to emit an
+//! CLI's own permission flow; set `WARDEN_GRANT_MODE=allow` to emit an
 //! explicit `"allow"` instead.
 //!
 //! Fails closed: every error path (bad stdin/JSON, missing gate config,
@@ -63,8 +63,8 @@ fn respond(output: &HookOutput) -> i32 {
     }
 }
 
-/// `RAS_GRANT_MODE=allow` opts into answering "allow"; the default defers
+/// `WARDEN_GRANT_MODE=allow` opts into answering "allow"; the default defers
 /// to Copilot CLI's own permission flow.
 fn explicit_allow() -> bool {
-    std::env::var("RAS_GRANT_MODE").is_ok_and(|m| m.eq_ignore_ascii_case("allow"))
+    std::env::var("WARDEN_GRANT_MODE").is_ok_and(|m| m.eq_ignore_ascii_case("allow"))
 }

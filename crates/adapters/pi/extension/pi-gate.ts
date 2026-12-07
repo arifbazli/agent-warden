@@ -6,8 +6,8 @@
  * project-local `.pi/` is a protected path the agent can't write, but keep
  * the gate itself out of the workspace anyway), then start the bridge:
  *
- *   export ADAPTER_PI_BRIDGE_TOKEN=$(openssl rand -hex 32)
- *   ras-pi-bridge --workspace-root /path/to/project &
+ *   export WARDEN_PI_BRIDGE_TOKEN=$(openssl rand -hex 32)
+ *   warden-pi-bridge --workspace-root /path/to/project &
  *   pi
  *
  * Every call is gated (unknown tools are denied by the bridge, not here),
@@ -23,19 +23,19 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const POST_CHECKED_TOOLS = new Set(["write", "edit"]);
-const TIMEOUT_MS = Number(process.env.ADAPTER_PI_BRIDGE_TIMEOUT_MS ?? 15_000);
+const TIMEOUT_MS = Number(process.env.WARDEN_PI_BRIDGE_TIMEOUT_MS ?? 15_000);
 
 export default function (pi: ExtensionAPI) {
-	const bridgeUrl = process.env.ADAPTER_PI_BRIDGE_URL ?? "http://127.0.0.1:8787/";
-	const token = process.env.ADAPTER_PI_BRIDGE_TOKEN ?? "";
+	const bridgeUrl = process.env.WARDEN_PI_BRIDGE_URL ?? "http://127.0.0.1:8787/";
+	const token = process.env.WARDEN_PI_BRIDGE_TOKEN ?? "";
 
 	/** Asks the bridge; any failure is reported as `granted: false`. */
 	async function ask(phase: "pre" | "post", toolName: string, input: unknown, cwd: string) {
-		if (!token) return { granted: false, reason: "adapter-pi: ADAPTER_PI_BRIDGE_TOKEN is not set" };
+		if (!token) return { granted: false, reason: "adapter-pi: WARDEN_PI_BRIDGE_TOKEN is not set" };
 		try {
 			const response = await fetch(bridgeUrl, {
 				method: "POST",
-				headers: { "Content-Type": "application/json", "x-ras-bridge-token": token },
+				headers: { "Content-Type": "application/json", "x-warden-bridge-token": token },
 				body: JSON.stringify({ toolName, input, cwd, phase }),
 				signal: AbortSignal.timeout(TIMEOUT_MS),
 			});
@@ -60,7 +60,7 @@ export default function (pi: ExtensionAPI) {
 			isError: true,
 			content: [
 				...event.content,
-				{ type: "text", text: `rust-agentic-sandbox post-write check FAILED: ${check.reason}. Stop and tell the user; do not retry.` },
+				{ type: "text", text: `agent-warden post-write check FAILED: ${check.reason}. Stop and tell the user; do not retry.` },
 			],
 		};
 	});

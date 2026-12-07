@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="872" viewBox="0 0 1000 872" role="img" aria-labelledby="t d">
-<title id="t">rust-agentic-sandbox architecture</title>
+<title id="t">agent-warden architecture</title>
 <desc id="d">AI coding agents (Claude Code, Copilot CLI, Pi) send every proposed action to the harness gate, which runs shell policy, path policy, content checks and a post-write check, then returns allow or deny. The trusted core (host) holds the pinned policy and verdict engine; every step writes evidence to a hash-chained audit store. A separate attack/defend lab runs research-agent, attacker, defender and verifier, also logging to the audit store.</desc>
 <defs><marker id="ar" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8b949e"/></marker></defs>
 <rect width="1000" height="872" rx="18" fill="#0d1117"/>
