@@ -9,6 +9,15 @@ yet cut a release.
 
 ## [Unreleased]
 
+### 2026-12-07 — dependency majors
+
+- wasmtime 48 → 51.0.1 (51.0.0 has RUSTSEC-2026-0648), hmac 0.12 → 0.13,
+  sha2 0.10 → 0.11, redb 4 → 5; actions/checkout and
+  actions/upload-artifact → v7 (SHA-pinned).
+- Added `audit/tests/store_compat.rs` with a redb-4 fixture: stores written
+  before the upgrade still open, their hash chain verifies, and new events
+  extend the same chain.
+
 ### 2026-12-07 — post-write check, binary names, README
 
 - **Post-write integrity check** (detective control for the check-then-write
