@@ -95,7 +95,7 @@ Every adapter fails closed: a missing configuration, unparseable payload, audit-
 
 ## Contributing
 
-Feature branch + PR against `main`. Required CI: `rustfmt`, `clippy -D warnings`, `cargo test` (Linux; Windows runs non-blocking for now), and `cargo deny` (RustSec advisories, licenses, sources). Third-party actions are pinned to commit SHAs and kept current by Dependabot. No force-push or deletion on `main`.
+Feature branch + PR against `main`. Required CI: `rustfmt`, `clippy -D warnings`, `cargo test` (Linux and Windows), and `cargo deny` (RustSec advisories, licenses, sources). Third-party actions are pinned to commit SHAs and kept current by Dependabot. No force-push or deletion on `main`.
 
 ## License
 

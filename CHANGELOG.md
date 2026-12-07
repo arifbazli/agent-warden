@@ -59,7 +59,7 @@ now `Option<String>`.
     payload (`toolName`/`toolArgs`), plus the snake_case aliases.
 - **CI / hygiene**
   - CI runs on push to `main` as well as PRs; adds rustfmt, cargo-deny,
-    caching, a (non-blocking) Windows test job, least-privilege
+    caching, a Windows test job, least-privilege
     `permissions`, SHA-pinned actions, and Dependabot.
   - `cargo update` within semver clears all open RustSec vulnerabilities
     (wasmtime 48.0.0 → 48.0.11, rustls, rustls-webpki, url, webpki-roots).
