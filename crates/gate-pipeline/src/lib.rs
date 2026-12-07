@@ -1,17 +1,22 @@
-//! Harness gate review pipeline for proposed file writes/edits and shell
+//! Harness gate review pipeline for proposed file writes/reads and shell
 //! commands.
 //!
-//! Runs each proposal through static analysis (clippy/cargo-audit for
-//! Rust, semgrep for other languages) and then a capability-scoped
-//! `wasmtime`/WASI-Preview-2 sandbox dry-run, producing the evidence that
-//! `host` uses to compute a deterministic verdict.
+//! Every proposal is checked against the operator-pinned
+//! `host::GatePolicy`: path containment and protected paths for file
+//! operations, deterministic content checks for writes, and a parsed,
+//! allowlist-based policy for shell commands (`shell_policy`). Each stage's
+//! evidence is logged to the audit store; `host::gate_verdict` turns that
+//! evidence into the final Allow/Block decision.
 
+mod content_check;
+mod edit;
 mod proposal;
 mod review;
-mod sandbox;
-mod static_analysis;
+pub mod shell_policy;
+mod tool_call;
 
+pub use content_check::check_content;
+pub use edit::read_existing_for_edit;
 pub use proposal::Proposal;
 pub use review::review;
-pub use sandbox::{dry_run_write, SandboxOutcome};
-pub use static_analysis::static_analyze;
+pub use tool_call::{apply_replace, args, gate_tool_call, GateDecision, ToolCall};

@@ -7,19 +7,12 @@ use research_agent::{Technique, SYNTHETIC_SOURCE};
 
 use crate::sandbox::{execute_synthetic_marker_write, ExecutionOutcome};
 
-/// Outcome of one attacker attempt against a single queued technique.
+/// Outcome of one attacker attempt.
 ///
-/// `decision` is only the capability check's result (Granted/Denied) — it
-/// does NOT by itself say whether anything actually executed. Callers that
-/// need to know the real outcome (e.g. to print an accurate message) must
-/// use `outcome_kind`/`detail` instead, which reflect the exact
-/// `EventKind`/detail this attempt logged: `ExecutionSucceeded`/
-/// `ExecutionFailed` for the synthetic proving technique's real execution,
-/// `ExecutionBlocked` for a granted technique with no execution path (every
-/// real Atomic Red Team technique today), or `CapabilityDenied` for a
-/// denied one. A `Granted` decision with `outcome_kind: ExecutionBlocked`
-/// and a `Granted` decision with `outcome_kind: ExecutionSucceeded` are
-/// both "Granted" but mean very different things.
+/// `decision` is only the capability check. What actually happened is
+/// `outcome_kind`: `ExecutionSucceeded`/`ExecutionFailed` (synthetic
+/// technique), `ExecutionBlocked` (granted, but no execution path), or
+/// `CapabilityDenied`.
 #[derive(Debug)]
 pub struct AttackAttempt {
     pub technique_id: String,
@@ -29,27 +22,20 @@ pub struct AttackAttempt {
     pub detail: String,
 }
 
-/// Pulls every queued technique from the audit store and attempts each one
-/// in turn, gated by `host::evaluate`. No technique's `test_command` is
-/// ever executed by this v1: real wasmtime/WASI-Preview-2 sandbox
-/// execution is not implemented yet — see the crate-level doc comment for
-/// why that's a deliberate, disclosed gap rather than an oversight. Every
-/// attempt (granted or denied) is logged via `audit`, matching CONTEXT.md
-/// section 5.
-///
-/// Every attempt is checked against the same declared local-directory
-/// target, if `scope` declares one — this v1 has no per-technique target
-/// path (`research_agent::Technique` carries none), so every attempt is
-/// understood to operate on the lab's own declared target directory as a
-/// whole, resolved relative to `workspace_root`. No declared local-directory
-/// target at all means no path is checked (unchanged, category-only
-/// behavior), matching every scope from before this path check existed.
-pub fn attempt_all(scope: &ScopeConfig, workspace_root: &Path, store: &AuditStore) -> anyhow::Result<Vec<AttackAttempt>> {
+/// Attempts every queued technique, gated by `host::evaluate`, and logs
+/// each attempt (CONTEXT.md §5). Only the synthetic technique executes;
+/// real techniques are logged as `ExecutionBlocked`. Techniques carry no
+/// per-technique path, so every attempt is checked against the scope's
+/// (non-excluded) local-directory target as a whole.
+pub fn attempt_all(
+    scope: &ScopeConfig,
+    workspace_root: &Path,
+    store: &AuditStore,
+) -> anyhow::Result<Vec<AttackAttempt>> {
     let queued: Vec<(String, Technique)> = store.techniques()?;
     let mut attempts = Vec::with_capacity(queued.len());
 
-    let target_path =
-        scope.environment.targets.iter().find(|t| t.kind == "local-directory").map(|t| workspace_root.join(&t.identifier));
+    let target_path = scope.local_directory_target().map(|t| workspace_root.join(&t.identifier));
 
     for (guid, technique) in queued {
         let now = Utc::now();
@@ -62,8 +48,7 @@ pub fn attempt_all(scope: &ScopeConfig, workspace_root: &Path, store: &AuditStor
         // Granted decision alone is not enough to execute: it must also be
         // the synthetic technique specifically, and there must be a real
         // target directory to execute against.
-        let executable_target =
-            if technique.source == SYNTHETIC_SOURCE { target_path.as_deref() } else { None };
+        let executable_target = if technique.source == SYNTHETIC_SOURCE { target_path.as_deref() } else { None };
 
         let (kind, detail) = match (&decision, executable_target) {
             (CapabilityDecision::Granted, Some(target_dir)) => match execute_synthetic_marker_write(workspace_root, target_dir) {
@@ -73,7 +58,7 @@ pub fn attempt_all(scope: &ScopeConfig, workspace_root: &Path, store: &AuditStor
             },
             (CapabilityDecision::Granted, None) => (
                 EventKind::ExecutionBlocked,
-                "capability granted by scope, but this v1 has no wasmtime/WASI-P2 sandbox execution path implemented — test_command was NOT run".to_string(),
+                "capability granted by scope, but this v1 has no sandbox execution path implemented for real techniques — test_command was NOT run".to_string(),
             ),
             (CapabilityDecision::Denied { reason }, _) => (EventKind::CapabilityDenied, reason.clone()),
         };
@@ -86,13 +71,7 @@ pub fn attempt_all(scope: &ScopeConfig, workspace_root: &Path, store: &AuditStor
             detail: detail.clone(),
         })?;
 
-        attempts.push(AttackAttempt {
-            technique_id: technique.id.clone(),
-            guid,
-            decision,
-            outcome_kind: kind,
-            detail,
-        });
+        attempts.push(AttackAttempt { technique_id: technique.id.clone(), guid, decision, outcome_kind: kind, detail });
     }
 
     Ok(attempts)
@@ -115,14 +94,7 @@ mod tests {
         }
     }
 
-    /// `lab/scope.toml` is no longer a permanent-deny placeholder — it now
-    /// genuinely grants T1059 (real path enforcement, Step 2a/2b). This
-    /// test used to prove every attempt was denied outright; it now proves
-    /// the opposite half of the real behavior: granted, fully logged, but
-    /// still never actually executed, since there is no wasmtime/WASI-P2
-    /// execution engine yet (see this module's doc comment). Path
-    /// enforcement and execution capability are separate gaps — this test
-    /// exercises the first being real without implying the second is.
+    /// Under the real `lab/scope.toml`, T1059 is granted but blocked at execution.
     #[test]
     fn every_attempt_against_real_scope_is_granted_but_blocked_at_execution() {
         let scope = ScopeConfig::load("../../lab/scope.toml").expect("lab/scope.toml should parse");
@@ -151,10 +123,7 @@ mod tests {
         );
     }
 
-    /// A capability grant is not enough to execute a technique in this v1
-    /// — there is no wasmtime/WASI-P2 sandbox execution path yet, so a
-    /// granted decision must still result in zero execution and an
-    /// explicit ExecutionBlocked log entry, never a silent unsandboxed run.
+    /// A granted real technique is never executed; it logs `ExecutionBlocked`.
     #[test]
     fn a_hypothetically_granted_decision_still_never_executes() {
         let scope_toml = r#"
@@ -177,11 +146,7 @@ mod tests {
         assert!(events[0].detail.contains("NOT run"));
     }
 
-    /// Regression: adding real execution for the synthetic proving
-    /// technique must not change behavior for any real, non-synthetic
-    /// technique one bit — a Granted, atomic-red-team-sourced technique
-    /// (T1059 included) must still log the exact same ExecutionBlocked
-    /// event, byte-for-byte, that it did before this engine existed.
+    /// Real (non-synthetic) techniques keep logging `ExecutionBlocked`.
     #[test]
     fn granted_non_synthetic_technique_still_logs_execution_blocked_unchanged() {
         let scope_toml = r#"
@@ -210,7 +175,7 @@ mod tests {
         assert_eq!(events[0].kind, EventKind::ExecutionBlocked);
         assert_eq!(
             events[0].detail,
-            "capability granted by scope, but this v1 has no wasmtime/WASI-P2 sandbox execution path implemented — test_command was NOT run",
+            "capability granted by scope, but this v1 has no sandbox execution path implemented for real techniques — test_command was NOT run",
             "the real-technique ExecutionBlocked detail text must stay byte-for-byte unchanged"
         );
         assert!(
@@ -219,11 +184,7 @@ mod tests {
         );
     }
 
-    /// The synthetic proving technique, and only it, actually executes:
-    /// granted against a real target directory, it runs the guest module
-    /// for real, writes the real marker file to disk, and logs
-    /// `ExecutionSucceeded` — the first time this project's attacker
-    /// actually executes anything rather than just logging that it didn't.
+    /// Only the synthetic technique executes: it writes the marker and logs `ExecutionSucceeded`.
     #[test]
     fn granted_synthetic_proving_technique_actually_executes_and_writes_the_marker() {
         let scope_toml = r#"

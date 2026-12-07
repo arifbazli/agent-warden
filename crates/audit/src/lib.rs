@@ -9,4 +9,4 @@ mod event;
 mod store;
 
 pub use event::{AuditEvent, EventKind};
-pub use store::AuditStore;
+pub use store::{AuditStore, ChainReport};

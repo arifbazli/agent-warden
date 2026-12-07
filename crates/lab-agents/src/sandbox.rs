@@ -1,9 +1,17 @@
 use std::path::Path;
+use std::sync::OnceLock;
 
 use host::CapabilityDecision;
-use wasmtime::{Config, Engine, Linker, Module, Store};
+use wasmtime::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::p1::{self, WasiP1Ctx};
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder};
+
+/// Instruction budget for one guest run (Wasmtime fuel units). The marker
+/// guest needs a tiny fraction of this; a runaway guest traps instead of
+/// spinning forever.
+pub const FUEL_LIMIT: u64 = 50_000_000;
+/// Linear-memory cap for one guest instance.
+pub const MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
 const GUEST_WASM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/execute_marker_write.wasm"));
 
@@ -13,11 +21,33 @@ pub const MARKER_FILE_NAME: &str = "synthetic-proving-marker.txt";
 
 struct SandboxState {
     wasi: WasiP1Ctx,
+    limits: StoreLimits,
+}
+
+/// The engine and compiled guest are built once per process and reused —
+/// compiling the module with Cranelift on every run is the expensive part.
+fn engine_and_module() -> anyhow::Result<&'static (Engine, Module)> {
+    static CACHE: OnceLock<(Engine, Module)> = OnceLock::new();
+    if let Some(cached) = CACHE.get() {
+        return Ok(cached);
+    }
+    let mut config = Config::new();
+    config.consume_fuel(true);
+    let engine = Engine::new(&config)?;
+    let module = Module::new(&engine, GUEST_WASM)?;
+    Ok(CACHE.get_or_init(|| (engine, module)))
+}
+
+fn new_store(engine: &Engine, wasi: WasiP1Ctx) -> anyhow::Result<Store<SandboxState>> {
+    let limits = StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT_BYTES).instances(1).build();
+    let mut store = Store::new(engine, SandboxState { wasi, limits });
+    store.limiter(|s| &mut s.limits);
+    store.set_fuel(FUEL_LIMIT)?;
+    Ok(store)
 }
 
 /// Outcome of actually executing the synthetic proving technique's guest
-/// module — a real execution and a real write, not a dry-run validation
-/// like `gate_pipeline::sandbox::dry_run_write`.
+/// module — a real execution and a real write.
 #[derive(Debug)]
 pub enum ExecutionOutcome {
     /// The guest wrote the marker successfully inside the capability-scoped
@@ -28,27 +58,15 @@ pub enum ExecutionOutcome {
     Failed { detail: String },
 }
 
-/// Actually executes the synthetic proving technique inside a real
-/// wasmtime/WASI-Preview-1 sandbox (the same WASI level
-/// `gate_pipeline::sandbox` uses — `wasmtime-wasi`'s `p1` module, not the
-/// `p2`/Preview-2 API; CONTEXT.md section 2 names "WASI-Preview-2"
-/// generically as the broker's mechanism, but the actual proven,
-/// reusable pattern already in this codebase is Preview 1, so that is
-/// what this reuses rather than introducing a second, untested WASI
-/// generation), preopened only on `target_dir` (the lab's declared
-/// `[[environment.targets]]` local-directory, resolved by the caller).
+/// Actually executes the synthetic proving technique inside a
+/// wasmtime/WASI Preview 1 sandbox, preopened only on `target_dir` (the
+/// lab's declared local-directory target), with a fuel budget and a memory
+/// cap.
 ///
-/// Reuses `host::evaluate_file_write`'s real path-containment check before
-/// constructing any sandbox object, mirroring
-/// `gate_pipeline::sandbox::dry_run_write`'s exact capability-default-deny
-/// discipline (CONTEXT.md section 2): if the marker path somehow resolves
-/// outside `target_dir`, this returns `Failed` immediately and never
-/// builds an `Engine`/`WasiCtx` at all. In practice `attacker::attempt_all`
-/// only calls this after `host::evaluate` has already granted the
-/// technique against this same `target_dir`, so this is a second,
-/// redundant-but-cheap check — the same accepted redundancy
-/// `gate_pipeline::review`'s doc comment already discloses for its own
-/// call to `dry_run_write`.
+/// Re-checks path containment with `host::evaluate_file_write` before
+/// constructing any sandbox object (CONTEXT.md §2): if the marker path
+/// resolves outside the workspace, this returns `Failed` and never
+/// instantiates anything.
 pub fn execute_synthetic_marker_write(workspace_root: &Path, target_dir: &Path) -> anyhow::Result<ExecutionOutcome> {
     let marker_path = target_dir.join(MARKER_FILE_NAME);
 
@@ -56,10 +74,9 @@ pub fn execute_synthetic_marker_write(workspace_root: &Path, target_dir: &Path) 
         return Ok(ExecutionOutcome::Failed { detail: reason });
     }
 
-    let engine = Engine::new(&Config::new())?;
-    let module = Module::new(&engine, GUEST_WASM)?;
+    let (engine, module) = engine_and_module()?;
 
-    let mut linker = Linker::new(&engine);
+    let mut linker = Linker::new(engine);
     p1::add_to_linker_sync(&mut linker, |s: &mut SandboxState| &mut s.wasi)?;
 
     let mut builder = WasiCtxBuilder::new();
@@ -69,8 +86,8 @@ pub fn execute_synthetic_marker_write(workspace_root: &Path, target_dir: &Path) 
     builder.arg(research_agent::MARKER_CONTENT);
     let wasi = builder.build_p1();
 
-    let mut store = Store::new(&engine, SandboxState { wasi });
-    let instance = linker.instantiate(&mut store, &module)?;
+    let mut store = new_store(engine, wasi)?;
+    let instance = linker.instantiate(&mut store, module)?;
     let start = instance.get_typed_func::<(), ()>(&mut store, "_start")?;
 
     match start.call(&mut store, ()) {
@@ -109,9 +126,20 @@ mod tests {
             }
             ExecutionOutcome::Succeeded { .. } => panic!("a marker path outside the workspace root must never succeed"),
         }
-        assert!(
-            !outside.path().join(MARKER_FILE_NAME).exists(),
-            "a denied write must never touch disk"
-        );
+        assert!(!outside.path().join(MARKER_FILE_NAME).exists(), "a denied write must never touch disk");
+    }
+
+    #[test]
+    fn stores_are_fuel_limited() {
+        let (engine, _) = engine_and_module().unwrap();
+        let store = new_store(engine, WasiCtxBuilder::new().build_p1()).unwrap();
+        assert_eq!(store.get_fuel().unwrap(), FUEL_LIMIT);
+    }
+
+    #[test]
+    fn repeated_runs_reuse_the_compiled_module() {
+        let a = engine_and_module().unwrap() as *const _;
+        let b = engine_and_module().unwrap() as *const _;
+        assert_eq!(a, b);
     }
 }

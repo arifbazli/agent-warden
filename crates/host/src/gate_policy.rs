@@ -1,33 +1,71 @@
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::io;
+use std::path::{Component, Path, PathBuf};
 
 use crate::broker::CapabilityDecision;
 
-/// Resolves `path` to its canonical, symlink-free form. If `path` doesn't
-/// exist yet (e.g. a proposed new file), canonicalizes its parent directory
-/// instead and rejoins the file name — so a not-yet-created file still gets
-/// a real, traversal-resistant path to check containment against. This only
-/// tolerates one level of non-existence (the file itself); if the parent is
-/// missing too, resolution fails and the caller denies by default.
-fn canonicalize_best_effort(path: &Path) -> std::io::Result<PathBuf> {
-    if let Ok(canonical) = std::fs::canonicalize(path) {
-        return Ok(canonical);
+/// Resolves `path` (relative paths are taken relative to `base`) to an
+/// absolute, symlink-free path, even if the path doesn't exist yet.
+///
+/// Walks up to the nearest existing ancestor, canonicalizes that, and
+/// re-appends the not-yet-existing tail. The tail must be plain names only:
+/// a `..` there can't be resolved against a real directory and is refused,
+/// and so is any tail component that exists as a *dangling symlink* (it
+/// would let a write escape to wherever the link points).
+pub fn resolve_path(base: &Path, path: &Path) -> io::Result<PathBuf> {
+    let joined = if path.is_absolute() { path.to_path_buf() } else { base.join(path) };
+    let components: Vec<Component<'_>> = joined.components().collect();
+
+    for split in (0..=components.len()).rev() {
+        let prefix: PathBuf = components[..split].iter().collect();
+        if prefix.as_os_str().is_empty() {
+            continue;
+        }
+        let Ok(mut resolved) = std::fs::canonicalize(&prefix) else { continue };
+
+        let mut tail: Vec<OsString> = Vec::new();
+        for component in &components[split..] {
+            match component {
+                Component::Normal(name) => tail.push(name.to_os_string()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "'..' after a not-yet-existing path component cannot be resolved safely",
+                    ))
+                }
+                Component::RootDir | Component::Prefix(_) => {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "unexpected root component in path tail"))
+                }
+            }
+        }
+        for name in tail {
+            resolved.push(name);
+            // canonicalize failed for this component, so if *anything* exists
+            // here it is a dangling symlink.
+            if std::fs::symlink_metadata(&resolved).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} is a dangling symlink", resolved.display()),
+                ));
+            }
+        }
+        return Ok(resolved);
     }
-    let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "path has no parent directory to resolve")
-    })?;
-    let file_name = path.file_name().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no file name component")
-    })?;
-    let canonical_parent = std::fs::canonicalize(parent)?;
-    Ok(canonical_parent.join(file_name))
+
+    Err(io::Error::new(io::ErrorKind::NotFound, "no existing ancestor directory could be resolved"))
 }
 
-/// Deterministic capability check for a proposed file write: grants only if
-/// the proposed path, once fully resolved (symlinks and `..` included),
-/// stays within `workspace_root`. See CONTEXT.md sections 2 and 3 — nothing
-/// outside the declared boundary is reachable, regardless of how the path
-/// tries to get there.
+/// Deterministic containment check: grants only if `proposed_path` (relative
+/// paths taken relative to `workspace_root`), once fully resolved, stays
+/// inside `workspace_root`. See CONTEXT.md sections 2 and 3.
 pub fn evaluate_file_write(workspace_root: &Path, proposed_path: &Path) -> CapabilityDecision {
+    evaluate_containment(workspace_root, workspace_root, proposed_path)
+}
+
+/// Like `evaluate_file_write`, but relative paths are resolved against
+/// `base` (e.g. the harness's current directory) instead of the root.
+pub fn evaluate_containment(workspace_root: &Path, base: &Path, proposed_path: &Path) -> CapabilityDecision {
     let canonical_root = match std::fs::canonicalize(workspace_root) {
         Ok(root) => root,
         Err(e) => {
@@ -37,7 +75,7 @@ pub fn evaluate_file_write(workspace_root: &Path, proposed_path: &Path) -> Capab
         }
     };
 
-    let canonical_proposed = match canonicalize_best_effort(proposed_path) {
+    let canonical_proposed = match resolve_path(base, proposed_path) {
         Ok(p) => p,
         Err(e) => {
             return CapabilityDecision::Denied {
@@ -51,7 +89,7 @@ pub fn evaluate_file_write(workspace_root: &Path, proposed_path: &Path) -> Capab
     } else {
         CapabilityDecision::Denied {
             reason: format!(
-                "proposed path resolves to {} which is outside the workspace root {} (path traversal, symlink escape, or an absolute path outside the workspace)",
+                "proposed path resolves to {} which is outside the workspace root {}",
                 canonical_proposed.display(),
                 canonical_root.display()
             ),
@@ -68,15 +106,30 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let proposed = workspace.path().join("file.txt");
         std::fs::write(&proposed, "hello").unwrap();
-
         assert_eq!(evaluate_file_write(workspace.path(), &proposed), CapabilityDecision::Granted);
+    }
+
+    #[test]
+    fn relative_path_is_resolved_against_the_root_not_the_process_cwd() {
+        let workspace = tempfile::tempdir().unwrap();
+        assert_eq!(evaluate_file_write(workspace.path(), Path::new("src/new.rs")), CapabilityDecision::Granted);
+        assert!(matches!(
+            evaluate_file_write(workspace.path(), Path::new("../escape.txt")),
+            CapabilityDecision::Denied { .. }
+        ));
     }
 
     #[test]
     fn parent_traversal_outside_workspace_is_denied() {
         let workspace = tempfile::tempdir().unwrap();
         let proposed = workspace.path().join("..").join("escaped.txt");
+        assert!(matches!(evaluate_file_write(workspace.path(), &proposed), CapabilityDecision::Denied { .. }));
+    }
 
+    #[test]
+    fn traversal_through_a_nonexistent_directory_is_denied() {
+        let workspace = tempfile::tempdir().unwrap();
+        let proposed = workspace.path().join("nope").join("..").join("..").join("escaped.txt");
         assert!(matches!(evaluate_file_write(workspace.path(), &proposed), CapabilityDecision::Denied { .. }));
     }
 
@@ -85,14 +138,21 @@ mod tests {
     fn symlink_inside_workspace_pointing_outside_is_denied() {
         let workspace = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let outside_file = outside.path().join("secret.txt");
-        std::fs::write(&outside_file, "secret").unwrap();
-
+        std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
         let link_path = workspace.path().join("link");
         std::os::unix::fs::symlink(outside.path(), &link_path).unwrap();
         let proposed = link_path.join("secret.txt");
-
         assert!(matches!(evaluate_file_write(workspace.path(), &proposed), CapabilityDecision::Denied { .. }));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn dangling_symlink_pointing_outside_is_denied() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link_path = workspace.path().join("dangling");
+        std::os::unix::fs::symlink(outside.path().join("not-yet-created"), &link_path).unwrap();
+        assert!(matches!(evaluate_file_write(workspace.path(), &link_path), CapabilityDecision::Denied { .. }));
     }
 
     #[test]
@@ -101,7 +161,6 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let proposed = outside.path().join("file.txt");
         std::fs::write(&proposed, "x").unwrap();
-
         assert!(matches!(evaluate_file_write(workspace.path(), &proposed), CapabilityDecision::Denied { .. }));
     }
 
@@ -109,7 +168,13 @@ mod tests {
     fn nonexistent_file_with_parent_inside_workspace_is_allowed() {
         let workspace = tempfile::tempdir().unwrap();
         let proposed = workspace.path().join("new_file.txt");
+        assert_eq!(evaluate_file_write(workspace.path(), &proposed), CapabilityDecision::Granted);
+    }
 
+    #[test]
+    fn nonexistent_nested_directories_inside_workspace_are_allowed() {
+        let workspace = tempfile::tempdir().unwrap();
+        let proposed = workspace.path().join("newdir").join("deeper").join("newfile.txt");
         assert_eq!(evaluate_file_write(workspace.path(), &proposed), CapabilityDecision::Granted);
     }
 
@@ -117,20 +182,38 @@ mod tests {
     fn nonexistent_file_with_parent_outside_workspace_is_denied() {
         let workspace = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let proposed = outside.path().join("new_file.txt");
-
+        let proposed = outside.path().join("newdir").join("new_file.txt");
         assert!(matches!(evaluate_file_write(workspace.path(), &proposed), CapabilityDecision::Denied { .. }));
     }
 
-    /// `canonicalize_best_effort` only tolerates one level of non-existence
-    /// (the file itself). A missing intermediate directory must not be
-    /// silently treated as "inside the workspace, trust it" — resolution
-    /// fails and the caller denies by default.
-    #[test]
-    fn nonexistent_file_under_nonexistent_parent_directory_is_denied() {
-        let workspace = tempfile::tempdir().unwrap();
-        let proposed = workspace.path().join("newdir").join("newfile.txt");
+    mod prop {
+        use super::*;
+        use proptest::prelude::*;
 
-        assert!(matches!(evaluate_file_write(workspace.path(), &proposed), CapabilityDecision::Denied { .. }));
+        fn segment() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just("..".to_string()),
+                Just(".".to_string()),
+                Just("sub".to_string()),
+                Just("missing".to_string()),
+                "[a-z]{1,6}",
+            ]
+        }
+
+        proptest! {
+            /// Whatever the relative path, a Granted decision always means
+            /// the fully resolved path is inside the root.
+            #[test]
+            fn granted_paths_always_resolve_inside_the_root(segs in proptest::collection::vec(segment(), 1..8)) {
+                let parent = tempfile::tempdir().unwrap();
+                let root = parent.path().join("root");
+                std::fs::create_dir_all(root.join("sub")).unwrap();
+                let rel: PathBuf = segs.iter().collect();
+                if evaluate_file_write(&root, &rel) == CapabilityDecision::Granted {
+                    let resolved = resolve_path(&root, &rel).unwrap();
+                    prop_assert!(resolved.starts_with(std::fs::canonicalize(&root).unwrap()));
+                }
+            }
+        }
     }
 }

@@ -19,9 +19,5 @@ fn main() {
              target installed? (rustup target add wasm32-wasip1)",
         );
 
-    assert!(
-        status.success(),
-        "failed to compile the WASI execution guest module ({})",
-        guest_src.display()
-    );
+    assert!(status.success(), "failed to compile the WASI execution guest module ({})", guest_src.display());
 }

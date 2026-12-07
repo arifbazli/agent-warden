@@ -15,21 +15,11 @@ pub enum CapabilityDecision {
     Denied { reason: String },
 }
 
-/// Deterministic capability evaluation — no model call, no heuristic
-/// judgment, just data checks against the declared scope. Order matters
-/// for the reason reported, not for the outcome: an excluded-and-expired
-/// category is still `Denied`, just with the first-matched reason.
-///
-/// `target_path` is the real file/command target this attempt would touch,
-/// if the caller has one — `None` skips the path check entirely (category
-/// and validity are still enforced), matching every call site before this
-/// path check existed. When `Some`, the resolved path (symlinks and `..`
-/// included, via the same `gate_policy::evaluate_file_write` primitive
-/// `gate-pipeline` uses for the harness gate) must land inside at least one
-/// of `scope`'s declared `[[environment.targets]]` entries whose `kind` is
-/// `"local-directory"` — resolved relative to `workspace_root`. No
-/// declared local-directory target at all is itself a denial: there's
-/// nothing to check the path against, so it can't be granted.
+/// Deterministic capability evaluation against the declared scope: validity
+/// window, then exclusions, then the category allowlist, then (if
+/// `target_path` is given) path containment inside a non-excluded
+/// `local-directory` target, resolved relative to `workspace_root`. With no
+/// such target, a path check is a denial. No model call (CONTEXT.md §1).
 pub fn evaluate(
     scope: &ScopeConfig,
     category: &str,
@@ -60,7 +50,7 @@ pub fn evaluate(
     };
 
     let mut found_local_target = false;
-    for target in scope.environment.targets.iter().filter(|t| t.kind == "local-directory") {
+    for target in scope.effective_targets().filter(|t| t.kind == "local-directory") {
         found_local_target = true;
         let target_dir = workspace_root.join(&target.identifier);
         if matches!(gate_policy::evaluate_file_write(&target_dir, path), CapabilityDecision::Granted) {
@@ -71,7 +61,7 @@ pub fn evaluate(
     if !found_local_target {
         return CapabilityDecision::Denied {
             reason: format!(
-                "path {} cannot be granted: lab/scope.toml declares no local-directory target to check it against",
+                "path {} cannot be granted: lab/scope.toml declares no (non-excluded) local-directory target to check it against",
                 path.display()
             ),
         };
@@ -104,7 +94,7 @@ mod tests {
     "#;
 
     fn parse(toml_str: &str) -> ScopeConfig {
-        toml::from_str(toml_str).expect("test scope toml should parse")
+        ScopeConfig::parse(toml_str).expect("test scope toml should parse")
     }
 
     /// `lab/scope.toml` is no longer a permanent-deny placeholder (see
@@ -216,6 +206,20 @@ mod tests {
     }
 
     #[test]
+    fn path_inside_an_excluded_target_is_denied() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir(workspace.path().join("target")).unwrap();
+        let toml = format!("{SCOPE_WITH_LOCAL_TARGET_TOML}\n[exclusions]\ntargets = [\"t1\"]\n");
+        let scope = parse(&toml);
+        let now = Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0).unwrap();
+        let inside = workspace.path().join("target").join("file.txt");
+        assert!(matches!(
+            evaluate(&scope, "T1059", workspace.path(), Some(&inside), now),
+            CapabilityDecision::Denied { .. }
+        ));
+    }
+
+    #[test]
     fn path_check_with_no_declared_local_target_is_denied() {
         let scope = parse(VALID_WINDOW_TOML); // no [[environment.targets]] at all
         let now = Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0).unwrap();
@@ -226,9 +230,11 @@ mod tests {
 
         match decision {
             CapabilityDecision::Denied { reason } => {
-                assert!(reason.contains("no local-directory target"), "got: {reason}")
+                assert!(reason.contains("local-directory target"), "got: {reason}")
             }
-            CapabilityDecision::Granted => panic!("a path check with no declared target to check against must never be granted"),
+            CapabilityDecision::Granted => {
+                panic!("a path check with no declared target to check against must never be granted")
+            }
         }
     }
 }

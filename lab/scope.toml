@@ -1,30 +1,17 @@
-# lab/scope.toml
+# lab/scope.toml — STRUCTURAL BOUNDARY, not documentation (CONTEXT.md §3).
 #
-# STRUCTURAL BOUNDARY — not documentation.
+# `host::evaluate` derives every lab capability grant from this file:
+# categories, exclusions, validity window, and path containment inside the
+# declared local-directory target(s) (canonicalized, symlink-safe). This
+# scope is container-local only: no cloud account, no VPC, no target outside
+# lab/target/.
 #
-# `host` derives every capability grant issued to attacker/defender sandbox
-# instances directly from the fields declared below. Nothing outside this
-# declaration is reachable by a lab agent, regardless of what it is
-# instructed or attempts to reason about. See CONTEXT.md, section 3
-# ("Lab scope lock") — this file is that lock's contents, not a description
-# of it.
+# Unknown keys are rejected on load (a typo must never silently drop an
+# exclusion), and `[exclusions].targets` (target ids) is enforced.
 #
-# This scope is intentionally container-local: no cloud account, no VPC,
-# no real network egress, and no target outside this repo's own
-# lab/target/ directory. `environment.account`/`environment.network` are
-# omitted entirely — genuinely absent, not defaulted to a fake value, per
-# host/src/scope.rs's Option<Account>/Option<Network> fields.
-#
-# Path containment is real and enforced: `host::evaluate` checks any
-# attempted path against the declared `[[environment.targets]]` entries
-# below (canonicalized, symlink-safe, via the same primitive `gate-pipeline`
-# uses for the harness gate) and denies anything that resolves outside them
-# — see host/src/broker.rs. What's still NOT real: `research_agent::Technique`
-# carries no per-technique path, so `lab-agents::attempt_all` checks every
-# attempt against this scope's declared target as a whole, not a specific
-# per-technique file; and there is still no wasmtime/WASI-P2 execution
-# engine, so a granted, path-clean technique still doesn't actually run —
-# see lab-agents' attacker.rs doc comment for that separate, disclosed gap.
+# Known limits: techniques carry no per-technique path, so attempts are
+# checked against the target as a whole; only the synthetic proving
+# technique actually executes (see lab-agents' crate docs).
 
 [environment]
 # Human-readable name for this lab environment, used in audit log entries.

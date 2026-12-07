@@ -3,12 +3,17 @@ name = "gate-pipeline"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 anyhow = "1.0.104"
 audit = { version = "0.1.0", path = "../audit" }
 chrono = { version = "0.4.45", features = ["serde"] }
+glob = "0.3"
 host = { version = "0.1.0", path = "../host" }
+serde_json = "1.0.151"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }
+
+[dev-dependencies]
+proptest = "1"
 tempfile = "3.27.0"
-wasmtime = { version = "48", default-features = false, features = ["runtime", "cranelift", "anyhow"] }
-wasmtime-wasi = { version = "48", default-features = false, features = ["p1"] }

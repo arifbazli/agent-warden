@@ -10,7 +10,7 @@ mod ingest;
 mod synthetic;
 mod technique;
 
-pub use atomic_red_team::{fetch_category, FetchOutcome};
+pub use atomic_red_team::{atomics_url, fetch_category, is_valid_technique_id, FetchOutcome, PINNED_COMMIT};
 pub use ingest::{ingest, IngestReport};
 pub use synthetic::{synthetic_proving_technique, MARKER_CONTENT, SYNTHETIC_SOURCE, SYNTHETIC_TECHNIQUE_ID};
 pub use technique::Technique;

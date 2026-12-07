@@ -30,7 +30,9 @@ Every sandbox instance (`wasmtime`/WASI-Preview-1) starts with zero capabilities
 
 Grants are scoped to the minimum needed for the proposal or technique under evaluation, and are never broadened "just in case." A capability not explicitly granted is denied; there is no implicit or inherited access.
 
-**Why this is non-negotiable:** default-deny is what makes the sandbox dry-run in `gate-pipeline` and the attacker/defender agents in `lab-agents` safe to run at all. Any default-allow capability turns the sandbox into a suggestion rather than a boundary.
+The same rule applies to the harness gate: a tool, shell program, or path the gate doesn't explicitly recognise and allow is denied. The workspace root and policy come only from operator configuration, never from the agent's payload.
+
+**Why this is non-negotiable:** default-deny is what makes the harness gate and the attacker/defender agents in `lab-agents` safe to run at all. Any default-allow capability turns the sandbox into a suggestion rather than a boundary.
 
 ## 3. Lab scope lock
 
@@ -75,6 +77,6 @@ If a harness's hook payload needs adapter-specific translation, that translation
 
 ---
 
-## Scope of this session
+## Implementation status
 
-> **Status**: this document describes policy for a system whose capability broker, sandbox execution, agent logic, and adapter logic are **not yet implemented**. Scaffolding sessions must not implement any of the above mechanisms — only document them here, in the workspace layout, and in `lab/scope.toml`'s template shape. See [`CHANGELOG.md`](CHANGELOG.md) for what actually exists today.
+This file is policy, not a status report. What exists today, and its known gaps, is tracked in the [README](README.md#status) and [CHANGELOG.md](CHANGELOG.md). If the implementation and this file disagree, this file wins and the disagreement is a bug.

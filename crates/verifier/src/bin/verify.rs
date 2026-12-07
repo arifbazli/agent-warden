@@ -14,6 +14,7 @@ fn main() -> anyhow::Result<()> {
             verifier::Verdict::Detected => "Detected".to_string(),
             verifier::Verdict::Missed => "Missed".to_string(),
             verifier::Verdict::Blocked { reason } => format!("Blocked ({reason})"),
+            verifier::Verdict::Inconclusive { reason } => format!("Inconclusive ({reason})"),
         };
         println!("[{}] {} at {}", r.technique_id, verdict_str, r.timestamp);
     }
