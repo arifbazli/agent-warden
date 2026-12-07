@@ -7,23 +7,10 @@ name: Scheduled lab loop
 
 on:
   schedule:
-    # Daily, off the top of the hour to avoid GitHub's peak scheduling
-    # load. This workflow's ingest step only ever queues real,
-    # ingested-from-source techniques (currently just T1059) -- the
-    # synthetic proving technique (research_agent::synthetic) that the
-    # real wasmtime/WASI execution engine actually serves deliberately
-    # never goes through real ingestion, and nothing here seeds it. So
-    # every scheduled run is still expected to end in an honest `Blocked`
-    # verdict for T1059 (see README's "Known gaps"), not because no
-    # execution engine exists at all anymore, but because this specific
-    # workflow never exercises the one technique that has one. The step
-    # summary logic below is generic (it tees each binary's real stdout,
-    # it never parses or branches on the verdict text), so it would
-    # render a Detected/Missed result correctly if this workflow's scope
-    # ever grew to cover one -- this schedule exists to catch regressions
-    # (a broken upstream fetch, a dependency bump that breaks the chain),
-    # not to surface new findings. Daily is frequent enough to catch a
-    # break within a day without generating hourly-repeated noise.
+    # Daily. Ingests real techniques (currently T1059) from the pinned Atomic
+    # Red Team commit; those are expected to end `Blocked` (no execution path
+    # for real techniques). The job exists to catch regressions in the chain
+    # (upstream fetch, dependency bumps), not to surface findings.
     - cron: '0 7 * * *'
   workflow_dispatch: {}
 
@@ -49,13 +36,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # wasm32-wasip1 IS required here: lab-agents gained its own
-      # build.rs/guest module (crates/lab-agents/guest/execute_marker_write.rs,
-      # compiled to wasm32-wasip1) for the synthetic proving technique's
-      # real execution engine -- independent of gate-pipeline's own WASI
-      # guest, but needing the same target. This comment used to say the
-      # opposite; that was true when this workflow was first written, not
-      # after lab-agents gained that build script.
+      # wasm32-wasip1: lab-agents compiles its WASI guest in build.rs.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable

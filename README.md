@@ -61,6 +61,7 @@ The gate **never** takes the workspace root from the agent's hook payload. It is
 | Config file (optional) | `--config` | `RAS_GATE_CONFIG` | none |
 | Audit database | `--audit-db` | `RAS_AUDIT_DB` | `$XDG_STATE_HOME`/`~/.local/state`/`%LOCALAPPDATA%` → `rust-agentic-sandbox/audit.redb` |
 | Audit HMAC key (optional) | — | `RAS_AUDIT_KEY` | unkeyed SHA-256 chain |
+| Answer explicit "allow" (optional) | — | `RAS_GRANT_MODE=allow` | defer to the harness's own prompts |
 
 The audit database and config file must live **outside** the workspace, or the gate refuses to start. Example config (`~/.config/rust-agentic-sandbox/gate.toml`; unknown keys are an error):
 
@@ -87,6 +88,8 @@ export ADAPTER_PI_BRIDGE_TOKEN=$(openssl rand -hex 32)
 pi_bridge --workspace-root /path/to/project &
 pi
 ```
+
+On approval, the Claude Code and Copilot CLI hooks print nothing and exit 0, so each harness's own permission rules and prompts still apply (the Pi extension likewise returns "no opinion"). Set `RAS_GRANT_MODE=allow` to make the hooks answer an explicit `"allow"`, which skips those prompts.
 
 Every adapter fails closed: a missing configuration, unparseable payload, audit-store error or unreachable bridge results in a deny.
 

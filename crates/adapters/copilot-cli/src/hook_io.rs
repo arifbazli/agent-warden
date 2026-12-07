@@ -4,14 +4,8 @@ use gate_pipeline::{apply_replace, args, read_existing_for_edit, Proposal, ToolC
 use host::GatePolicy;
 use serde::{Deserialize, Serialize};
 
-/// Copilot CLI's real `preToolUse` hook input, delivered as JSON on
-/// stdin, in its native camelCase format (there's also a separate
-/// "VS Code compatible" snake_case alias format documented, not used
-/// here). Confirmed against the current hooks reference
-/// (https://docs.github.com/en/copilot/reference/hooks-reference).
-/// Deliberately NOT the same shape as Claude Code's `HookInput` —
-/// `toolName`/`toolArgs` here, not `tool_name`/`tool_input`, and no
-/// `hook_event_name`/`permission_mode`/`tool_use_id` fields exist at all.
+/// Copilot CLI's `preToolUse` hook input
+/// (docs.github.com/en/copilot/reference/hooks-reference).
 ///
 /// Accepts both the native camelCase fields and the VS Code-compatible
 /// snake_case aliases (`tool_name`/`tool_input`).
@@ -30,14 +24,9 @@ pub struct HookInput {
     pub tool_args: serde_json::Value,
 }
 
-/// Copilot CLI's real `preToolUse` hook output shape — a flat top-level
-/// object, unlike Claude Code's `hookSpecificOutput`-nested shape.
-/// `permission_decision` is `"allow"` or `"deny"` here — this adapter
-/// never emits the third documented value, `"ask"` (which Copilot CLI
-/// itself treats as `"deny"` under a cloud agent anyway, since
-/// `host::CapabilityDecision` is strictly binary with no third state to
-/// map it to. `modifiedArgs` (documented, optional) is never set — this
-/// adapter only allows/denies, it never rewrites a proposal's arguments.
+/// Copilot CLI's flat `preToolUse` output. Only `"allow"`/`"deny"` are
+/// produced (never `"ask"` or `modifiedArgs`), and the binary only prints
+/// `"allow"` when `RAS_GRANT_MODE=allow`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HookOutput {
     #[serde(rename = "permissionDecision")]
@@ -60,14 +49,8 @@ impl HookOutput {
     }
 }
 
-/// Resolves `tool_args` to a JSON object, tolerating either encoding the
-/// current docs leave ambiguous: a native nested object, or a
-/// JSON-encoded string (the one concrete sample in the hooks reference's
-/// "test it locally" snippet shows `"toolArgs":"{\"command\":\"ls\"}"` —
-/// a string containing escaped JSON, not a directly nested object). This
-/// isn't a guess about field names (`command` is confirmed by that
-/// sample); it's defensive handling of a genuinely ambiguous wire
-/// encoding the docs never disambiguate.
+/// `toolArgs` arrives either as an object or as a JSON-encoded string (the
+/// hooks reference's own sample uses the latter); accept both.
 fn resolve_tool_args(tool_args: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
     match tool_args {
         serde_json::Value::Object(_) => Ok(tool_args.clone()),

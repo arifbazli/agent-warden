@@ -29,18 +29,10 @@ pub struct HookInput {
     pub tool_use_id: String,
 }
 
-/// Claude Code's real `PreToolUse` hook output shape, confirmed field for
-/// field against the current hooks reference
-/// (https://code.claude.com/docs/en/hooks.md): `hookSpecificOutput`
-/// nesting `hookEventName`/`permissionDecision`/`permissionDecisionReason`,
-/// all camelCase. `permission_decision` is `"allow"` or `"deny"` here —
-/// this adapter never emits the third documented value, `"escalate"`,
-/// since `host::CapabilityDecision` is strictly binary (Granted/Denied)
-/// with no third state to map it to. The schema also documents optional
-/// fields this adapter doesn't set (`retry`, `additionalContext`,
-/// `systemMessage`, `continue`, `terminalSequence`) — omitted here since
-/// nothing in this adapter's decision needs them, not because they were
-/// missed.
+/// Claude Code's `PreToolUse` hook output (code.claude.com/docs/en/hooks.md):
+/// `hookSpecificOutput.{hookEventName, permissionDecision,
+/// permissionDecisionReason}`. Only `"allow"`/`"deny"` are produced, and
+/// the binary only prints `"allow"` when `RAS_GRANT_MODE=allow`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HookOutput {
     #[serde(rename = "hookSpecificOutput")]

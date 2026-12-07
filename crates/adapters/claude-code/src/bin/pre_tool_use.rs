@@ -3,6 +3,11 @@
 //! Configure it in the hook command with a pinned root, e.g.
 //! `pre_tool_use --workspace-root "$CLAUDE_PROJECT_DIR"` (see README).
 //!
+//! On a grant the hook prints nothing and exits 0, so Claude Code's own
+//! permission rules and prompts still apply — the gate is an extra layer,
+//! not a replacement for them. Set `RAS_GRANT_MODE=allow` to emit an
+//! explicit `"allow"` instead, which skips Claude Code's prompts.
+//!
 //! Fails closed: per the hooks reference, exit 2 is an unconditional block
 //! while other non-zero codes let the action proceed, so every error path
 //! (unreadable stdin, bad JSON, missing/invalid gate config, audit-store
@@ -45,6 +50,9 @@ fn run() -> i32 {
 }
 
 fn respond(output: &HookOutput) -> i32 {
+    if !output.is_deny() && !explicit_allow() {
+        return 0;
+    }
     match serde_json::to_string(output) {
         Ok(json) => println!("{json}"),
         Err(_) => println!(
@@ -57,4 +65,10 @@ fn respond(output: &HookOutput) -> i32 {
     } else {
         0
     }
+}
+
+/// `RAS_GRANT_MODE=allow` opts into answering "allow" (bypassing Claude
+/// Code's own permission prompts); the default defers to them.
+fn explicit_allow() -> bool {
+    std::env::var("RAS_GRANT_MODE").is_ok_and(|m| m.eq_ignore_ascii_case("allow"))
 }

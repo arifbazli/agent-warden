@@ -2,20 +2,11 @@ use audit::{AuditStore, EventKind};
 
 use crate::broker::CapabilityDecision;
 
-/// Deterministic final verdict for one harness-gate proposal, computed
-/// purely by reading `gate-pipeline`'s logged evidence for `subject_id` in
-/// the shared audit log — the same read-log-then-decide shape as
-/// `verifier::verify()` uses for the lab loop.
-///
-/// This function is the **only** connection between `host` and
-/// `gate-pipeline`: the audit log. `host` does not, and must not, depend
-/// on the `gate-pipeline` crate directly — `gate-pipeline` already depends
-/// on `host` (for `GatePolicy`), so a reverse dependency would
-/// create a cycle. Evidence flows from `gate-pipeline` to `host` entirely
-/// through `audit::AuditStore`, tagged by `subject_id`, never through a
-/// Rust type shared between the two crates.
-///
-/// No model call anywhere in this function — see CONTEXT.md section 1.
+/// Final verdict for one harness-gate proposal, computed only from the
+/// evidence `gate-pipeline` logged under `subject_id`. The audit log is the
+/// sole link between the two crates (`gate-pipeline` depends on `host`, so
+/// the reverse would be a cycle). Any denial evidence wins; no evidence is
+/// a denial. No model call (CONTEXT.md §1).
 pub fn evaluate(store: &AuditStore, subject_id: &str) -> anyhow::Result<CapabilityDecision> {
     let subject_events = store.events_for_subject(subject_id)?;
 

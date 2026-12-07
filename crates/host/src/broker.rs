@@ -15,21 +15,11 @@ pub enum CapabilityDecision {
     Denied { reason: String },
 }
 
-/// Deterministic capability evaluation — no model call, no heuristic
-/// judgment, just data checks against the declared scope. Order matters
-/// for the reason reported, not for the outcome: an excluded-and-expired
-/// category is still `Denied`, just with the first-matched reason.
-///
-/// `target_path` is the real file/command target this attempt would touch,
-/// if the caller has one — `None` skips the path check entirely (category
-/// and validity are still enforced), matching every call site before this
-/// path check existed. When `Some`, the resolved path (symlinks and `..`
-/// included, via the same `gate_policy::evaluate_file_write` primitive
-/// `gate-pipeline` uses for the harness gate) must land inside at least one
-/// of `scope`'s declared `[[environment.targets]]` entries whose `kind` is
-/// `"local-directory"` — resolved relative to `workspace_root`. No
-/// declared local-directory target at all is itself a denial: there's
-/// nothing to check the path against, so it can't be granted.
+/// Deterministic capability evaluation against the declared scope: validity
+/// window, then exclusions, then the category allowlist, then (if
+/// `target_path` is given) path containment inside a non-excluded
+/// `local-directory` target, resolved relative to `workspace_root`. With no
+/// such target, a path check is a denial. No model call (CONTEXT.md §1).
 pub fn evaluate(
     scope: &ScopeConfig,
     category: &str,

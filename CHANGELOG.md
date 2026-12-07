@@ -51,6 +51,10 @@ now `Option<String>`.
   - Pi bridge requires a shared token (constant-time compare), caps request
     size, and the TS shim uses `ctx.cwd` and a fetch timeout.
   - Not-yet-existing nested directories inside the workspace are allowed.
+  - Claude Code and Copilot CLI hooks no longer answer `"allow"` on a
+    grant (which bypassed the harness's own permission prompts); they now
+    stay silent so those prompts still apply. `RAS_GRANT_MODE=allow`
+    restores the old behaviour.
   - Fixed: Copilot `HookInput` now actually parses the documented camelCase
     payload (`toolName`/`toolArgs`), plus the snake_case aliases.
 - **CI / hygiene**
@@ -61,7 +65,8 @@ now `Option<String>`.
     (wasmtime 48.0.0 → 48.0.11, rustls, rustls-webpki, url, webpki-roots).
   - Dual MIT/Apache-2.0 license; `rustfmt.toml`; devcontainer installs
     `wasm32-wasip1`; stale docs (CONTEXT.md status section, WASI P2
-    references) updated.
+    references) updated; long narrative comments condensed (history lives
+    in this file).
 
 ### 2026-08-26
 

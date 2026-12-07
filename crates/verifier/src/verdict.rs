@@ -123,16 +123,7 @@ mod tests {
         }
     }
 
-    /// End-to-end over the real pipeline against the real, now-populated
-    /// `lab/scope.toml`: the technique must still verify as `Blocked`, but
-    /// for a different, real reason than before. `lab/scope.toml` now
-    /// genuinely grants T1059 (Step 2a/2b's path enforcement), so the
-    /// technique is no longer denied by scope — it's blocked at the
-    /// execution stage instead, since `lab-agents` still has no
-    /// execution engine for real techniques. Path enforcement and execution
-    /// capability are separate gaps; this test's reason-string assertion
-    /// changed from the old expired-validity-window text to this new,
-    /// verified-real one, not the other way around.
+    /// Real pipeline under the real scope: T1059 is `Blocked` at execution.
     #[test]
     fn real_pipeline_run_yields_blocked_with_a_traceable_reason() {
         let scope = ScopeConfig::load("../../lab/scope.toml").expect("lab/scope.toml should parse");
@@ -171,12 +162,7 @@ mod tests {
         "#
     }
 
-    /// Fully real, end to end, zero fabricated events: the synthetic
-    /// proving technique actually executes (real wasmtime sandbox, real
-    /// marker write), the real defender finds the marker genuinely on
-    /// disk, and `verify()` must classify this as `Detected` — the first
-    /// time in this project's history this verdict is reachable through
-    /// the real pipeline rather than only a hand-built fixture.
+    /// Real pipeline, synthetic technique, marker on disk: `Detected`.
     #[test]
     fn real_synthetic_pipeline_with_marker_on_disk_yields_detected() {
         let scope: ScopeConfig = toml::from_str(scope_with_synthetic_target_toml()).unwrap();
@@ -197,11 +183,7 @@ mod tests {
         assert_eq!(records[0].verdict, Verdict::Detected);
     }
 
-    /// Fully real, end to end, zero fabricated events: the synthetic
-    /// technique actually executes for real, then the marker file is
-    /// genuinely deleted from disk before the real defender check runs —
-    /// `verify()` must classify this as `Missed`, proving the path is
-    /// really reachable, not just theoretically wired.
+    /// Real pipeline, synthetic technique, marker deleted before the check: `Missed`.
     #[test]
     fn real_synthetic_pipeline_with_marker_removed_yields_missed() {
         let scope: ScopeConfig = toml::from_str(scope_with_synthetic_target_toml()).unwrap();
@@ -224,13 +206,7 @@ mod tests {
         assert_eq!(records[0].verdict, Verdict::Missed);
     }
 
-    /// Synthetic fixture: a capability grant followed by a detection check
-    /// that found the signal present must classify as `Detected`. This
-    /// specific event combination (a bare `CapabilityGranted`, with no
-    /// `ExecutionSucceeded`) is not produced by any real code path in the
-    /// lab loop today, but the classification logic must still handle it
-    /// correctly — this is a distinct case from the real pipeline test
-    /// above, not a duplicate of it.
+    /// Grant + `DetectionSignalPresent` is `Detected`.
     #[test]
     fn synthetic_grant_with_signal_present_yields_detected() {
         let dir = tempfile::tempdir().unwrap();
@@ -261,12 +237,7 @@ mod tests {
         assert_eq!(records[0].verdict, Verdict::Detected);
     }
 
-    /// Synthetic fixture: a capability grant followed by a detection check
-    /// that did NOT find the signal must classify as `Missed` — proving
-    /// Detected and Missed are genuinely distinguishable, not both
-    /// aliases for the same fallthrough. Distinct from the real-pipeline
-    /// test above: this exercises the bare `CapabilityGranted` event kind
-    /// directly, not `ExecutionSucceeded`.
+    /// Grant + `DetectionSignalAbsent` is `Missed`.
     #[test]
     fn synthetic_grant_with_signal_absent_yields_missed() {
         let dir = tempfile::tempdir().unwrap();

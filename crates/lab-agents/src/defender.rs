@@ -125,15 +125,7 @@ mod tests {
         }
     }
 
-    /// Against the real (now-populated) `lab/scope.toml`, T1059 is granted
-    /// but still has no execution engine to actually run it — the defender
-    /// must still report the signal present, referencing the real
-    /// `ExecutionBlocked` event, proving `check_all`'s matcher recognizes a
-    /// granted-but-blocked attempt as a genuine signal, not just an
-    /// outright denial. Before Step 2a/2b's path enforcement and populated
-    /// scope, this technique was denied outright instead; this test's
-    /// name and assertion changed to match that real, verified shift, not
-    /// a guess about what would happen.
+    /// T1059 under the real scope: attempt logged, but no detector, so no detection claim.
     #[test]
     fn reports_present_and_references_the_real_execution_blocked_event() {
         let scope = ScopeConfig::load("../../lab/scope.toml").expect("lab/scope.toml should parse");
@@ -192,10 +184,7 @@ mod tests {
         "#
     }
 
-    /// Detected precursor, fully real: the synthetic technique actually
-    /// executes (real wasmtime sandbox, real marker write), and the
-    /// content-aware check finds the real marker file on disk with the
-    /// exact expected content — `signal_present` must be true.
+    /// Synthetic technique with the marker on disk: signal present.
     #[test]
     fn synthetic_technique_with_marker_genuinely_on_disk_reports_signal_present() {
         let scope: ScopeConfig = toml::from_str(scope_with_synthetic_target_toml()).unwrap();
@@ -219,11 +208,7 @@ mod tests {
         assert_eq!(results[0].referenced_event.as_ref().unwrap().kind, EventKind::ExecutionSucceeded);
     }
 
-    /// Missed made real: the synthetic technique actually executes (real
-    /// `ExecutionSucceeded` logged, real marker written), but the marker
-    /// file is then genuinely deleted from disk before the defender ever
-    /// checks — proving `signal_present` reflects real, checkable world
-    /// state, not just "was an event logged". Zero fabricated events.
+    /// Synthetic technique whose marker was deleted after execution: signal absent.
     #[test]
     fn synthetic_technique_with_marker_removed_after_execution_reports_signal_absent() {
         let scope: ScopeConfig = toml::from_str(scope_with_synthetic_target_toml()).unwrap();
@@ -257,11 +242,7 @@ mod tests {
         );
     }
 
-    /// Regression: content-awareness must never apply to a non-synthetic
-    /// technique. T1059 (and anything else without a defined "expected
-    /// content" check) keeps the original event-presence-only behavior,
-    /// completely unaffected by this addition -- even with a real target
-    /// directory present and no marker file in it at all.
+    /// Content checks never apply to non-synthetic techniques.
     #[test]
     fn non_synthetic_technique_is_unaffected_by_content_awareness() {
         let scope_toml = r#"
