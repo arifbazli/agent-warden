@@ -2,14 +2,14 @@
 //! TS extension (`extension/pi-gate.ts`) POSTs every `tool_call` to.
 //!
 //! Start it with a pinned workspace root and a shared secret, e.g.
-//! `ADAPTER_PI_BRIDGE_TOKEN=$(openssl rand -hex 32) ras-pi-bridge --workspace-root /path/to/project`,
-//! and give Pi the same `ADAPTER_PI_BRIDGE_TOKEN`.
+//! `WARDEN_PI_BRIDGE_TOKEN=$(openssl rand -hex 32) warden-pi-bridge --workspace-root /path/to/project`,
+//! and give Pi the same `WARDEN_PI_BRIDGE_TOKEN`.
 //!
 //! - Refuses to start without a token of at least 32 characters: without
 //!   one, any local process (including the agent's own `bash`) could query
 //!   or probe the gate.
 //! - Binds to 127.0.0.1 only; requests without the right
-//!   `x-ras-bridge-token` header get HTTP 401 (the TS shim treats any
+//!   `x-warden-bridge-token` header get HTTP 401 (the TS shim treats any
 //!   non-200 as a block).
 //! - Internal errors become `granted: false`, never an allow.
 
@@ -21,16 +21,16 @@ use host::GatePolicy;
 
 const DEFAULT_PORT: u16 = 8787;
 const MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
-const TOKEN_HEADER: &str = "x-ras-bridge-token";
+const TOKEN_HEADER: &str = "x-warden-bridge-token";
 
 fn main() -> anyhow::Result<()> {
     let policy = GatePolicy::from_args_and_env(std::env::args().skip(1))?;
-    let token = std::env::var("ADAPTER_PI_BRIDGE_TOKEN").unwrap_or_default();
+    let token = std::env::var("WARDEN_PI_BRIDGE_TOKEN").unwrap_or_default();
     anyhow::ensure!(
         token.len() >= MIN_TOKEN_LEN,
-        "ADAPTER_PI_BRIDGE_TOKEN must be set to a random secret of at least {MIN_TOKEN_LEN} characters"
+        "WARDEN_PI_BRIDGE_TOKEN must be set to a random secret of at least {MIN_TOKEN_LEN} characters"
     );
-    let port: u16 = std::env::var("ADAPTER_PI_BRIDGE_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_PORT);
+    let port: u16 = std::env::var("WARDEN_PI_BRIDGE_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_PORT);
 
     let store =
         AuditStore::open(policy.audit_db())?.with_chain_key(policy.audit_chain_key().unwrap_or_default().to_vec());

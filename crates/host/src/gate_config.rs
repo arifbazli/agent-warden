@@ -36,7 +36,7 @@ pub const DEFAULT_PROTECTED_PATHS: &[&str] = &[
 /// Default cap on proposed file content size.
 pub const DEFAULT_MAX_WRITE_BYTES: u64 = 5 * 1024 * 1024;
 
-/// Optional TOML config file (`--config <path>` / `RAS_GATE_CONFIG`). It must
+/// Optional TOML config file (`--config <path>` / `WARDEN_GATE_CONFIG`). It must
 /// live outside the workspace, otherwise the agent could edit its own policy.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,8 +100,8 @@ impl GatePolicy {
     /// variables. Precedence: flag > env var > config file > default.
     ///
     /// Flags: `--workspace-root <dir>`, `--config <file>`, `--audit-db <file>`.
-    /// Env: `RAS_WORKSPACE_ROOT`, `RAS_GATE_CONFIG`, `RAS_AUDIT_DB`,
-    /// `RAS_AUDIT_KEY` (HMAC key for the audit hash chain).
+    /// Env: `WARDEN_WORKSPACE_ROOT`, `WARDEN_GATE_CONFIG`, `WARDEN_AUDIT_DB`,
+    /// `WARDEN_AUDIT_KEY` (HMAC key for the audit hash chain).
     ///
     /// There is deliberately **no** fallback to the process's or payload's
     /// current directory for the workspace root: if it isn't configured,
@@ -131,7 +131,7 @@ impl GatePolicy {
         }
 
         let env_path = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let config_path = flag_config.or_else(|| env_path("RAS_GATE_CONFIG"));
+        let config_path = flag_config.or_else(|| env_path("WARDEN_GATE_CONFIG"));
         let file = match &config_path {
             Some(p) => {
                 let text =
@@ -143,11 +143,11 @@ impl GatePolicy {
         };
 
         let root = flag_root
-            .or_else(|| env_path("RAS_WORKSPACE_ROOT"))
+            .or_else(|| env_path("WARDEN_WORKSPACE_ROOT"))
             .or(file.workspace_root.clone())
-            .context("no workspace root configured: pass --workspace-root, set RAS_WORKSPACE_ROOT, or set workspace_root in the gate config")?;
+            .context("no workspace root configured: pass --workspace-root, set WARDEN_WORKSPACE_ROOT, or set workspace_root in the gate config")?;
         let audit_db = flag_audit
-            .or_else(|| env_path("RAS_AUDIT_DB"))
+            .or_else(|| env_path("WARDEN_AUDIT_DB"))
             .or(file.audit_db.clone())
             .map(Ok)
             .unwrap_or_else(default_audit_db_path)?;
@@ -170,7 +170,7 @@ impl GatePolicy {
         if let Some(max) = file.max_write_bytes {
             policy.max_write_bytes = max;
         }
-        policy.audit_chain_key = std::env::var("RAS_AUDIT_KEY").ok().filter(|k| !k.is_empty()).map(String::into_bytes);
+        policy.audit_chain_key = std::env::var("WARDEN_AUDIT_KEY").ok().filter(|k| !k.is_empty()).map(String::into_bytes);
         Ok(policy)
     }
 
@@ -287,19 +287,19 @@ fn starts_with_ci(path: &Path, prefix: &Path) -> bool {
 }
 
 /// Platform state directory, outside any project:
-/// `%LOCALAPPDATA%\rust-agentic-sandbox\audit.redb` on Windows,
-/// `$XDG_STATE_HOME/rust-agentic-sandbox/audit.redb` or
-/// `~/.local/state/rust-agentic-sandbox/audit.redb` elsewhere.
+/// `%LOCALAPPDATA%\agent-warden\audit.redb` on Windows,
+/// `$XDG_STATE_HOME/agent-warden/audit.redb` or
+/// `~/.local/state/agent-warden/audit.redb` elsewhere.
 pub fn default_audit_db_path() -> Result<PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
-        var("LOCALAPPDATA").context("LOCALAPPDATA is not set; pass --audit-db or set RAS_AUDIT_DB")?
+        var("LOCALAPPDATA").context("LOCALAPPDATA is not set; pass --audit-db or set WARDEN_AUDIT_DB")?
     } else if let Some(state) = var("XDG_STATE_HOME") {
         state
     } else {
-        var("HOME").context("HOME is not set; pass --audit-db or set RAS_AUDIT_DB")?.join(".local").join("state")
+        var("HOME").context("HOME is not set; pass --audit-db or set WARDEN_AUDIT_DB")?.join(".local").join("state")
     };
-    Ok(base.join("rust-agentic-sandbox").join("audit.redb"))
+    Ok(base.join("agent-warden").join("audit.redb"))
 }
 
 #[cfg(test)]
@@ -378,8 +378,8 @@ mod tests {
 
     #[test]
     fn args_require_a_workspace_root() {
-        // RAS_WORKSPACE_ROOT is not set in the test environment.
-        if std::env::var_os("RAS_WORKSPACE_ROOT").is_none() {
+        // WARDEN_WORKSPACE_ROOT is not set in the test environment.
+        if std::env::var_os("WARDEN_WORKSPACE_ROOT").is_none() {
             assert!(GatePolicy::from_args_and_env(Vec::<String>::new()).is_err());
         }
         let ws = tempfile::tempdir().unwrap();

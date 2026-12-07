@@ -7,7 +7,7 @@
 //!
 //! The workspace root is **not** taken from the payload. It is pinned by
 //! the operator (`--workspace-root "$CLAUDE_PROJECT_DIR"` in the hook
-//! command, `RAS_WORKSPACE_ROOT`, or the gate config); the payload's `cwd`
+//! command, `WARDEN_WORKSPACE_ROOT`, or the gate config); the payload's `cwd`
 //! is only a base for relative paths and must itself be inside the root.
 
 mod hook_io;

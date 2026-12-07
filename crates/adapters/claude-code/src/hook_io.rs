@@ -50,7 +50,7 @@ impl PostHookOutput {
         let reason = reason.into();
         Self {
             decision: "block".into(),
-            system_message: format!("rust-agentic-sandbox: {reason}"),
+            system_message: format!("agent-warden: {reason}"),
             reason: format!("{reason}. Stop and tell the user; do not retry the write."),
         }
     }
@@ -59,7 +59,7 @@ impl PostHookOutput {
 /// Claude Code's `PreToolUse` hook output (code.claude.com/docs/en/hooks.md):
 /// `hookSpecificOutput.{hookEventName, permissionDecision,
 /// permissionDecisionReason}`. Only `"allow"`/`"deny"` are produced, and
-/// the binary only prints `"allow"` when `RAS_GRANT_MODE=allow`.
+/// the binary only prints `"allow"` when `WARDEN_GRANT_MODE=allow`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HookOutput {
     #[serde(rename = "hookSpecificOutput")]

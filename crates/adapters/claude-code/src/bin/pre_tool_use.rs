@@ -1,11 +1,11 @@
 //! Claude Code `PreToolUse` hook entry point.
 //!
 //! Configure it in the hook command with a pinned root, e.g.
-//! `ras-claude-pre-tool-use --workspace-root "$CLAUDE_PROJECT_DIR"` (see README).
+//! `warden-claude-pre-tool-use --workspace-root "$CLAUDE_PROJECT_DIR"` (see README).
 //!
 //! On a grant the hook prints nothing and exits 0, so Claude Code's own
 //! permission rules and prompts still apply — the gate is an extra layer,
-//! not a replacement for them. Set `RAS_GRANT_MODE=allow` to emit an
+//! not a replacement for them. Set `WARDEN_GRANT_MODE=allow` to emit an
 //! explicit `"allow"` instead, which skips Claude Code's prompts.
 //!
 //! Fails closed: per the hooks reference, exit 2 is an unconditional block
@@ -67,8 +67,8 @@ fn respond(output: &HookOutput) -> i32 {
     }
 }
 
-/// `RAS_GRANT_MODE=allow` opts into answering "allow" (bypassing Claude
+/// `WARDEN_GRANT_MODE=allow` opts into answering "allow" (bypassing Claude
 /// Code's own permission prompts); the default defers to them.
 fn explicit_allow() -> bool {
-    std::env::var("RAS_GRANT_MODE").is_ok_and(|m| m.eq_ignore_ascii_case("allow"))
+    std::env::var("WARDEN_GRANT_MODE").is_ok_and(|m| m.eq_ignore_ascii_case("allow"))
 }

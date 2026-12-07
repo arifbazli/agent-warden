@@ -1,6 +1,6 @@
 # CONTEXT.md
 
-This file is the source of truth for the non-negotiable policies behind `rust-agentic-sandbox`. It governs both the harness gate (Claude Code / Copilot CLI / Pi adapters) and the attack/defend lab.
+This file is the source of truth for the non-negotiable policies behind `agent-warden`. It governs both the harness gate (Claude Code / Copilot CLI / Pi adapters) and the attack/defend lab.
 
 > **Read this first if you're resuming work** — especially in a different CLI/harness than the one that started it. Policy lives here, not in any single session's prompt history. If a request conflicts with a section below, the section wins; flag the conflict instead of resolving it silently.
 

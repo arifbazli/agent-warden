@@ -9,7 +9,7 @@ const REPO_RAW_HOST: &str = "https://raw.githubusercontent.com/redcanaryco/atomi
 /// Atomic Red Team commit every fetch is pinned to, so the ingested
 /// content can't change underneath the lab (or be swapped by a compromised
 /// `master`). Bump deliberately, reviewing the upstream diff. Can be
-/// overridden with `RAS_ART_COMMIT`, which must also be a full 40-hex SHA.
+/// overridden with `WARDEN_ART_COMMIT`, which must also be a full 40-hex SHA.
 pub const PINNED_COMMIT: &str = "a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6";
 
 /// Upper bound on one atomics YAML download.
@@ -32,9 +32,9 @@ fn is_full_sha(s: &str) -> bool {
 }
 
 fn pinned_commit() -> anyhow::Result<String> {
-    match std::env::var("RAS_ART_COMMIT") {
+    match std::env::var("WARDEN_ART_COMMIT") {
         Ok(sha) if !sha.is_empty() => {
-            anyhow::ensure!(is_full_sha(&sha), "RAS_ART_COMMIT must be a full 40-character lowercase commit SHA");
+            anyhow::ensure!(is_full_sha(&sha), "WARDEN_ART_COMMIT must be a full 40-character lowercase commit SHA");
             Ok(sha)
         }
         _ => Ok(PINNED_COMMIT.to_string()),
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn urls_are_pinned_to_a_commit_not_a_branch() {
         let url = atomics_url("T1059").unwrap();
-        assert!(url.contains(PINNED_COMMIT) || std::env::var("RAS_ART_COMMIT").is_ok());
+        assert!(url.contains(PINNED_COMMIT) || std::env::var("WARDEN_ART_COMMIT").is_ok());
         assert!(!url.contains("/master/"));
         assert!(is_full_sha(PINNED_COMMIT));
     }

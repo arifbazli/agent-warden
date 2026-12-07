@@ -1,5 +1,5 @@
 {
-  "name": "rust-agentic-sandbox",
+  "name": "agent-warden",
   "image": "mcr.microsoft.com/devcontainers/rust:1-bookworm",
   "features": {
     "ghcr.io/devcontainers/features/common-utils:2": {},
