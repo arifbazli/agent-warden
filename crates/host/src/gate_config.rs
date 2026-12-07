@@ -170,7 +170,8 @@ impl GatePolicy {
         if let Some(max) = file.max_write_bytes {
             policy.max_write_bytes = max;
         }
-        policy.audit_chain_key = std::env::var("WARDEN_AUDIT_KEY").ok().filter(|k| !k.is_empty()).map(String::into_bytes);
+        policy.audit_chain_key =
+            std::env::var("WARDEN_AUDIT_KEY").ok().filter(|k| !k.is_empty()).map(String::into_bytes);
         Ok(policy)
     }
 
