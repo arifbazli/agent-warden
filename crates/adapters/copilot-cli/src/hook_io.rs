@@ -1,4 +1,7 @@
-use gate_pipeline::Proposal;
+use std::path::PathBuf;
+
+use gate_pipeline::{apply_replace, args, read_existing_for_edit, Proposal, ToolCall};
+use host::GatePolicy;
 use serde::{Deserialize, Serialize};
 
 /// Copilot CLI's real `preToolUse` hook input, delivered as JSON on
@@ -9,14 +12,21 @@ use serde::{Deserialize, Serialize};
 /// Deliberately NOT the same shape as Claude Code's `HookInput` —
 /// `toolName`/`toolArgs` here, not `tool_name`/`tool_input`, and no
 /// `hook_event_name`/`permission_mode`/`tool_use_id` fields exist at all.
+///
+/// Accepts both the native camelCase fields and the VS Code-compatible
+/// snake_case aliases (`tool_name`/`tool_input`).
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HookInput {
-    #[serde(default)]
+    #[serde(default, alias = "session_id")]
     pub session_id: String,
     #[serde(default)]
     pub timestamp: i64,
+    #[serde(default)]
     pub cwd: String,
+    #[serde(alias = "tool_name")]
     pub tool_name: String,
+    #[serde(alias = "tool_input")]
     pub tool_args: serde_json::Value,
 }
 
@@ -68,102 +78,138 @@ fn resolve_tool_args(tool_args: &serde_json::Value) -> anyhow::Result<serde_json
     }
 }
 
-/// Translates a hook invocation into a `gate-pipeline` `Proposal`, for
-/// the tools this v1 actually gates.
+/// Tools with no filesystem, process or network side effects.
+const KNOWN_SAFE_TOOLS: &[&str] = &["report_intent", "update_todo"];
+
+/// Translates a hook invocation into a `ToolCall`.
 ///
-/// Only `bash` is handled — its `command` field is confirmed by the
-/// hooks reference's own "test it locally" sample. `create` (Copilot
-/// CLI's file-write tool) and `edit` both have NO documented `toolArgs`
-/// schema anywhere in the current reference.
-///
-/// Re-investigated 2026-08-26, wider than the prior two checks: the
-/// full docs hub, the hooks conceptual page, `hooks-reference`,
-/// `allowing-tools`, the `using-copilot-cli` overview,
-/// `configure-copilot-cli`, the sandboxes page, and the "Agent Plugins
-/// 1.0" changelog entry — none document `create`'s fields. Two things
-/// this pass found that the earlier checks didn't:
-///   - `hooks-reference`'s own TypeScript types declare `toolArgs` (and
-///     its snake_case alias `tool_input`) as `unknown` — a stronger
-///     fact than "undocumented": GitHub's own reference deliberately
-///     leaves it untyped, not merely silent on it.
-///   - That same page's Claude-tool-name compatibility table maps
-///     `create` -> `Write` and `edit`/`str_replace_editor`/`apply_patch`
-///     -> `Edit`. Useful context on how the hook layer is structured,
-///     but it's a *name* mapping, not an argument schema — no field
-///     names surface anywhere in it.
-///
-/// `github/copilot-cli` (a real, public, 11k+-star repo) was checked
-/// directly this round — its contents are only `.github/`,
-/// `LICENSE.md`, `README.md`, `changelog.md`, `install.sh`: a
-/// distribution/issue-tracker repo, not a source repo, confirming (not
-/// overturning) that there's no public source to read a real schema
-/// from instead, unlike Pi. Its issue tracker was searched: issue
-/// https://github.com/github/copilot-cli/issues/3349 ("Document safe
-/// parsing for preToolUse.toolArgs when it is a JSON-encoded string")
-/// confirms this ambiguity is an acknowledged upstream gap, not just
-/// something this project failed to find.
-///
-/// Not attempted this round: dumping the real payload from a live
-/// `create` call via an actual local Copilot CLI install — none was
-/// available in this environment. That's a genuine limitation of this
-/// investigation, not a closed door on a future one.
-///
-/// So both `create` and `edit` stay ungated — a disclosed gap rather
-/// than a guessed shape. `edit` and every other tool name fall through
-/// to `Ok(None)` for the same reason. See CONTEXT.md section 7.
-pub fn to_proposal(input: &HookInput) -> anyhow::Result<Option<Proposal>> {
-    match input.tool_name.as_str() {
-        "bash" => {
-            let args = resolve_tool_args(&input.tool_args)?;
-            let command = args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("bash toolArgs missing string field 'command'"))?
-                .to_string();
-            Ok(Some(Proposal::ShellCommand { command }))
-        }
-        _ => Ok(None),
+/// `bash{command}` is confirmed by the hooks reference. Copilot CLI's
+/// reference still types `toolArgs` as `unknown` for every other tool
+/// (github/copilot-cli#3349), so the file tools are handled
+/// **conservatively**: they are gated if a recognisable `path` /
+/// `file_path` field is present (reads → containment check; writes →
+/// containment + protected paths, plus content checks when `file_text` /
+/// `content` or `old_str`/`new_str` let us reconstruct the result), and
+/// denied if no path can be found. This replaces the old behaviour of
+/// silently *allowing* every non-bash tool. Anything else is `Unknown`
+/// (denied unless the operator allows it).
+pub fn to_tool_call(input: &HookInput, policy: &GatePolicy) -> anyhow::Result<ToolCall> {
+    let name = input.tool_name.as_str();
+    if KNOWN_SAFE_TOOLS.contains(&name) {
+        return Ok(ToolCall::KnownSafe);
     }
+    let a = resolve_tool_args(&input.tool_args)?;
+    let path_field =
+        || args::opt_str_field(&a, "path").or_else(|| args::opt_str_field(&a, "file_path")).map(PathBuf::from);
+    let call = match name {
+        "bash" | "shell" => {
+            ToolCall::Gated(Proposal::ShellCommand { command: args::str_field(&a, "command", name)?.to_string() })
+        }
+        "view" | "read" => match path_field() {
+            Some(path) => ToolCall::Gated(Proposal::FileRead { path }),
+            None => ToolCall::Unknown,
+        },
+        "glob" | "grep" => {
+            ToolCall::Gated(Proposal::FileRead { path: path_field().unwrap_or_else(|| PathBuf::from(".")) })
+        }
+        "create" | "write" => match path_field() {
+            Some(path) => {
+                let content = args::opt_str_field(&a, "file_text").or_else(|| args::opt_str_field(&a, "content"));
+                ToolCall::Gated(Proposal::FileWrite { path, content: content.map(str::to_string) })
+            }
+            None => ToolCall::Unknown,
+        },
+        "edit" | "str_replace" | "str_replace_editor" => match path_field() {
+            Some(path) => {
+                let content = match (args::opt_str_field(&a, "old_str"), args::opt_str_field(&a, "new_str")) {
+                    (Some(old), Some(new)) => match read_existing_for_edit(policy, &input.cwd, &path)? {
+                        Some(current) => Some(apply_replace(&current, old, new, false)?),
+                        None => None,
+                    },
+                    _ => None,
+                };
+                ToolCall::Gated(Proposal::FileWrite { path, content })
+            }
+            None => ToolCall::Unknown,
+        },
+        _ => ToolCall::Unknown,
+    };
+    Ok(call)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn fx() -> (tempfile::TempDir, tempfile::TempDir, GatePolicy) {
+        let ws = tempfile::tempdir().unwrap();
+        let st = tempfile::tempdir().unwrap();
+        let policy = GatePolicy::new(ws.path(), &st.path().join("a.redb")).unwrap();
+        (ws, st, policy)
+    }
+
     fn input_with(tool_name: &str, tool_args: serde_json::Value) -> HookInput {
         HookInput {
             session_id: "test-session".to_string(),
             timestamp: 1704614400000,
-            cwd: "/workspace".to_string(),
+            cwd: String::new(),
             tool_name: tool_name.to_string(),
             tool_args,
         }
     }
 
     #[test]
-    fn bash_with_native_object_tool_args_becomes_shell_command_proposal() {
-        let input = input_with("bash", serde_json::json!({ "command": "echo hello" }));
-        let proposal = to_proposal(&input).unwrap();
-        assert!(matches!(proposal, Some(Proposal::ShellCommand { command }) if command == "echo hello"));
+    fn real_camel_case_payload_parses() {
+        let raw = r#"{"timestamp":1704614600000,"cwd":"/w","toolName":"bash","toolArgs":"{\"command\":\"ls\"}"}"#;
+        let input: HookInput = serde_json::from_str(raw).unwrap();
+        assert_eq!(input.tool_name, "bash");
+        let raw = r#"{"cwd":"/w","tool_name":"bash","tool_input":{"command":"ls"}}"#;
+        let input: HookInput = serde_json::from_str(raw).unwrap();
+        assert_eq!(input.tool_name, "bash");
     }
 
     #[test]
-    fn bash_with_string_encoded_tool_args_becomes_shell_command_proposal() {
-        let input = input_with("bash", serde_json::Value::String(r#"{"command":"ls"}"#.to_string()));
-        let proposal = to_proposal(&input).unwrap();
-        assert!(matches!(proposal, Some(Proposal::ShellCommand { command }) if command == "ls"));
-    }
-
-    #[test]
-    fn create_tool_is_not_gated_in_this_v1() {
-        let input = input_with("create", serde_json::json!({ "path": "/workspace/out.txt" }));
-        let proposal = to_proposal(&input).unwrap();
-        assert!(proposal.is_none());
+    fn bash_with_object_or_string_encoded_args() {
+        let (_ws, _st, p) = fx();
+        for args in [serde_json::json!({ "command": "ls" }), serde_json::Value::String(r#"{"command":"ls"}"#.into())] {
+            let call = to_tool_call(&input_with("bash", args), &p).unwrap();
+            assert!(matches!(call, ToolCall::Gated(Proposal::ShellCommand { command }) if command == "ls"));
+        }
     }
 
     #[test]
     fn bash_missing_command_field_errors_instead_of_guessing() {
-        let input = input_with("bash", serde_json::json!({}));
-        assert!(to_proposal(&input).is_err());
+        let (_ws, _st, p) = fx();
+        assert!(to_tool_call(&input_with("bash", serde_json::json!({})), &p).is_err());
+    }
+
+    #[test]
+    fn create_with_path_is_gated_and_without_path_is_unknown() {
+        let (_ws, _st, p) = fx();
+        let call = to_tool_call(&input_with("create", serde_json::json!({ "path": "out.txt", "file_text": "hi" })), &p)
+            .unwrap();
+        assert!(matches!(call, ToolCall::Gated(Proposal::FileWrite { content: Some(c), .. }) if c == "hi"));
+        let call = to_tool_call(&input_with("create", serde_json::json!({ "something": "else" })), &p).unwrap();
+        assert!(matches!(call, ToolCall::Unknown));
+    }
+
+    #[test]
+    fn edit_reconstructs_when_old_and_new_are_present() {
+        let (ws, _st, p) = fx();
+        std::fs::write(ws.path().join("f.txt"), "hello world").unwrap();
+        let call = to_tool_call(
+            &input_with("edit", serde_json::json!({ "path": "f.txt", "old_str": "world", "new_str": "there" })),
+            &p,
+        )
+        .unwrap();
+        assert!(matches!(call, ToolCall::Gated(Proposal::FileWrite { content: Some(c), .. }) if c == "hello there"));
+    }
+
+    #[test]
+    fn unrecognised_tools_are_unknown() {
+        let (_ws, _st, p) = fx();
+        for t in ["apply_patch", "web_fetch", "github-mcp-server/create_issue"] {
+            assert!(matches!(to_tool_call(&input_with(t, serde_json::json!({})), &p).unwrap(), ToolCall::Unknown));
+        }
     }
 }

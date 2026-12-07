@@ -1,63 +1,82 @@
-//! Real Pi bridge server entry point: a small, local, persistent HTTP
-//! server the companion TS extension (`extension/pi-gate.ts`) POSTs
-//! every intercepted `tool_call` event to. Long-running by design —
-//! unlike the stdin/stdout, one-shot-per-invocation binaries the other
-//! two adapters use, spinning up a fresh `wasmtime::Engine` and
-//! `AuditStore` per Pi tool call would be wasteful and racy for
-//! concurrent calls within a session, so this process is started once
-//! and reused.
+//! Pi bridge server: a small, local, persistent HTTP server the companion
+//! TS extension (`extension/pi-gate.ts`) POSTs every `tool_call` to.
 //!
-//! Always responds HTTP 200 with a well-formed `{granted, reason}` body
-//! — internal errors (bad JSON, an error from `handle_hook` itself)
-//! become `granted: false` rather than an HTTP error code, so the TS
-//! shim's own fail-closed fallback (treating a non-OK response as a
-//! block) is a pure backup for "the server itself is unreachable," not
-//! the primary error path, per CONTEXT.md section 2
-//! (capability-default-deny).
+//! Start it with a pinned workspace root and a shared secret, e.g.
+//! `ADAPTER_PI_BRIDGE_TOKEN=$(openssl rand -hex 32) pi_bridge --workspace-root /path/to/project`,
+//! and give Pi the same `ADAPTER_PI_BRIDGE_TOKEN`.
+//!
+//! - Refuses to start without a token of at least 32 characters: without
+//!   one, any local process (including the agent's own `bash`) could query
+//!   or probe the gate.
+//! - Binds to 127.0.0.1 only; requests without the right
+//!   `x-ras-bridge-token` header get HTTP 401 (the TS shim treats any
+//!   non-200 as a block).
+//! - Internal errors become `granted: false`, never an allow.
 
-use std::path::Path;
+use std::io::Read;
 
-use adapter_pi::{handle_hook, BridgeDecision, BridgeRequest};
+use adapter_pi::{handle_hook, token_matches, BridgeDecision, BridgeRequest, MIN_TOKEN_LEN};
 use audit::AuditStore;
+use host::GatePolicy;
 
 const DEFAULT_PORT: u16 = 8787;
+const MAX_BODY_BYTES: u64 = 32 * 1024 * 1024;
+const TOKEN_HEADER: &str = "x-ras-bridge-token";
 
 fn main() -> anyhow::Result<()> {
-    let port: u16 =
-        std::env::var("ADAPTER_PI_BRIDGE_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_PORT);
+    let policy = GatePolicy::from_args_and_env(std::env::args().skip(1))?;
+    let token = std::env::var("ADAPTER_PI_BRIDGE_TOKEN").unwrap_or_default();
+    anyhow::ensure!(
+        token.len() >= MIN_TOKEN_LEN,
+        "ADAPTER_PI_BRIDGE_TOKEN must be set to a random secret of at least {MIN_TOKEN_LEN} characters"
+    );
+    let port: u16 = std::env::var("ADAPTER_PI_BRIDGE_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_PORT);
 
-    let store = AuditStore::open(".audit/store.redb")?;
+    let store =
+        AuditStore::open(policy.audit_db())?.with_chain_key(policy.audit_chain_key().unwrap_or_default().to_vec());
     let server = tiny_http::Server::http(("127.0.0.1", port))
         .map_err(|e| anyhow::anyhow!("failed to bind bridge server to 127.0.0.1:{port}: {e}"))?;
 
-    eprintln!("adapter-pi bridge listening on http://127.0.0.1:{port}");
+    eprintln!(
+        "adapter-pi bridge listening on http://127.0.0.1:{port} for workspace {}",
+        policy.workspace_root().display()
+    );
 
     for mut request in server.incoming_requests() {
+        let authorised = request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv(TOKEN_HEADER))
+            .is_some_and(|h| token_matches(&token, h.value.as_str()));
+        if !authorised {
+            let _ = request.respond(tiny_http::Response::from_string("unauthorised").with_status_code(401));
+            continue;
+        }
+
         let mut body = String::new();
-        let decision = match request.as_reader().read_to_string(&mut body) {
-            Ok(_) => handle_request(&body, &store),
+        let decision = match request.as_reader().take(MAX_BODY_BYTES).read_to_string(&mut body) {
+            Ok(_) => handle_request(&body, &policy, &store),
             Err(e) => BridgeDecision::denied(format!("failed to read request body: {e}")),
         };
 
-        let response_body = serde_json::to_string(&decision)
-            .unwrap_or_else(|_| r#"{"granted":false,"reason":"adapter failed to serialize its own output"}"#.to_string());
+        let response_body = serde_json::to_string(&decision).unwrap_or_else(|_| {
+            r#"{"granted":false,"reason":"adapter failed to serialize its own output"}"#.to_string()
+        });
         let content_type = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
             .expect("static header name/value is always valid");
-        let response = tiny_http::Response::from_string(response_body).with_header(content_type);
-        let _ = request.respond(response);
+        let _ = request.respond(tiny_http::Response::from_string(response_body).with_header(content_type));
     }
 
     Ok(())
 }
 
-fn handle_request(body: &str, store: &AuditStore) -> BridgeDecision {
+fn handle_request(body: &str, policy: &GatePolicy, store: &AuditStore) -> BridgeDecision {
     let request: BridgeRequest = match serde_json::from_str(body) {
         Ok(r) => r,
         Err(e) => return BridgeDecision::denied(format!("failed to parse request JSON: {e}")),
     };
-
-    match handle_hook(&request.tool_name, &request.input, Path::new(&request.cwd), store) {
+    match handle_hook(&request, policy, store) {
         Ok(decision) => decision,
-        Err(e) => BridgeDecision::denied(format!("adapter error, failing closed: {e}")),
+        Err(e) => BridgeDecision::denied(format!("adapter error, failing closed: {e:#}")),
     }
 }

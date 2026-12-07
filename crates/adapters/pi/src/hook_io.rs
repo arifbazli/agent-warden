@@ -1,20 +1,20 @@
-use gate_pipeline::Proposal;
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+use gate_pipeline::{args, read_existing_for_edit, Proposal, ToolCall};
+use host::GatePolicy;
+use serde::{Deserialize, Serialize};
+
 /// The JSON body the companion TS extension (`extension/pi-gate.ts`)
-/// POSTs to this bridge for every intercepted `tool_call` event. Field
-/// names confirmed against Pi's real extension API
-/// (https://github.com/earendil-works/pi/tree/main/packages/coding-agent) —
-/// `tool_name`/`input` mirror the TS `event.toolName`/`event.input`
-/// fields exactly; `cwd` is supplied by the TS side via Node's own
-/// `process.cwd()`, not a Pi API field (see `extension/pi-gate.ts`'s doc
-/// comment for why).
+/// POSTs to this bridge for every intercepted `tool_call` event:
+/// `event.toolName`, `event.input` and Pi's `ctx.cwd`. The cwd is only a
+/// base for relative paths; it must resolve inside the bridge's pinned
+/// workspace root or the call is denied.
 #[derive(Debug, Clone, Deserialize)]
 pub struct BridgeRequest {
     #[serde(rename = "toolName")]
     pub tool_name: String,
     pub input: serde_json::Value,
+    #[serde(default)]
     pub cwd: String,
 }
 
@@ -80,164 +80,133 @@ fn apply_pi_edits(original: &str, edits: &[(String, String)]) -> anyhow::Result<
     Ok(result)
 }
 
-/// Translates one intercepted `tool_call` event into a `gate-pipeline`
-/// `Proposal`, for the tools this v1 actually gates.
+/// Mirrors Pi's own path normalisation (`resolveToCwd` in
+/// `core/tools/path-utils`): strips a leading `@`, normalises unicode
+/// spaces, and expands `~` to the home directory — so the gate checks the
+/// same file Pi will actually touch.
+pub fn normalize_pi_path(raw: &str) -> PathBuf {
+    let s: String =
+        raw.chars().map(|c| if c != ' ' && c.is_whitespace() && c != '\n' && c != '\t' { ' ' } else { c }).collect();
+    let s = s.strip_prefix('@').unwrap_or(&s);
+    if s == "~" || s.starts_with("~/") {
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            return PathBuf::from(home).join(s.trim_start_matches('~').trim_start_matches('/'));
+        }
+    }
+    PathBuf::from(s)
+}
+
+/// Translates one intercepted `tool_call` event into a `ToolCall`.
 ///
-/// `bash` -> `ShellCommand`, using the confirmed `command` field (see
-/// `examples/extensions/permission-gate.ts` in Pi's repo). `write` ->
-/// `FileWrite`, using the confirmed `path`/`content` fields (Pi's own
-/// built-in tool schema, `src/core/tools/write.ts`) — this is the only
-/// one of the three adapters where a real `content` field is confirmed,
-/// so `write` genuinely reaches gate-pipeline's sandbox stage, unlike
-/// Copilot CLI's `create`. `edit` -> `FileWrite` too, reconstructed via
-/// `apply_pi_edits` from the confirmed `path`/`edits: [{oldText, newText}]`
-/// schema (`src/core/tools/edit.ts`) — a genuinely different shape from
-/// Claude Code's single `old_string`/`new_string`/`replace_all`, not
-/// assumed to match it. Every other tool name falls through to `Ok(None)`
-/// — a disclosed gap, not a guess. See CONTEXT.md section 7.
-pub fn to_proposal(tool_name: &str, input: &serde_json::Value) -> anyhow::Result<Option<Proposal>> {
-    match tool_name {
-        "bash" => {
-            let command = input
-                .get("command")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("bash input missing string field 'command'"))?
-                .to_string();
-            Ok(Some(Proposal::ShellCommand { command }))
-        }
-        "write" => {
-            let path = input
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("write input missing string field 'path'"))?;
-            let content = input
-                .get("content")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("write input missing string field 'content'"))?
-                .to_string();
-            Ok(Some(Proposal::FileWrite { path: PathBuf::from(path), content }))
-        }
+/// Schemas confirmed from Pi's built-in tools (`core/tools/*.ts`):
+/// `bash{command}`, `write{path, content}`, `edit{path, edits[{oldText,
+/// newText}]}`, `read{path}`, `grep/find/ls{path?}`. Any other tool
+/// (including tools added by other extensions) is `Unknown` and denied
+/// unless the operator allows it.
+pub fn to_tool_call(
+    tool_name: &str,
+    input: &serde_json::Value,
+    cwd: &str,
+    policy: &GatePolicy,
+) -> anyhow::Result<ToolCall> {
+    let call = match tool_name {
+        "bash" => ToolCall::Gated(Proposal::ShellCommand {
+            command: args::str_field(input, "command", tool_name)?.to_string(),
+        }),
+        "write" => ToolCall::Gated(Proposal::FileWrite {
+            path: normalize_pi_path(args::str_field(input, "path", tool_name)?),
+            content: Some(args::str_field(input, "content", tool_name)?.to_string()),
+        }),
         "edit" => {
-            let path = input
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("edit input missing string field 'path'"))?;
+            let path = normalize_pi_path(args::str_field(input, "path", tool_name)?);
             let edits_value = input
                 .get("edits")
                 .and_then(|v| v.as_array())
                 .ok_or_else(|| anyhow::anyhow!("edit input missing array field 'edits'"))?;
-
             let mut edits = Vec::with_capacity(edits_value.len());
             for entry in edits_value {
-                let old_text = entry
-                    .get("oldText")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("edits[] entry missing string field 'oldText'"))?
-                    .to_string();
-                let new_text = entry
-                    .get("newText")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow::anyhow!("edits[] entry missing string field 'newText'"))?
-                    .to_string();
-                edits.push((old_text, new_text));
+                edits.push((
+                    args::str_field(entry, "oldText", "edits[]")?.to_string(),
+                    args::str_field(entry, "newText", "edits[]")?.to_string(),
+                ));
             }
-
-            let current_content = std::fs::read_to_string(path)
-                .map_err(|e| anyhow::anyhow!("failed to read '{path}' to reconstruct the edit proposal: {e}"))?;
-            let new_content = apply_pi_edits(&current_content, &edits)?;
-
-            Ok(Some(Proposal::FileWrite { path: PathBuf::from(path), content: new_content }))
+            let content = match read_existing_for_edit(policy, cwd, &path)? {
+                Some(current) => Some(apply_pi_edits(&current, &edits)?),
+                None => None,
+            };
+            ToolCall::Gated(Proposal::FileWrite { path, content })
         }
-        _ => Ok(None),
-    }
+        "read" => {
+            ToolCall::Gated(Proposal::FileRead { path: normalize_pi_path(args::str_field(input, "path", tool_name)?) })
+        }
+        "grep" | "find" | "ls" => ToolCall::Gated(Proposal::FileRead {
+            path: args::opt_str_field(input, "path").map(normalize_pi_path).unwrap_or_else(|| PathBuf::from(".")),
+        }),
+        _ => ToolCall::Unknown,
+    };
+    Ok(call)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn bash_input_becomes_shell_command_proposal() {
-        let proposal = to_proposal("bash", &serde_json::json!({ "command": "echo hello" })).unwrap();
-        assert!(matches!(proposal, Some(Proposal::ShellCommand { command }) if command == "echo hello"));
+    fn fx() -> (tempfile::TempDir, tempfile::TempDir, GatePolicy) {
+        let ws = tempfile::tempdir().unwrap();
+        let st = tempfile::tempdir().unwrap();
+        let policy = GatePolicy::new(ws.path(), &st.path().join("a.redb")).unwrap();
+        (ws, st, policy)
     }
 
     #[test]
-    fn write_input_becomes_file_write_proposal() {
-        let proposal = to_proposal("write", &serde_json::json!({ "path": "/workspace/out.txt", "content": "hi" })).unwrap();
-        match proposal {
-            Some(Proposal::FileWrite { path, content }) => {
-                assert_eq!(path, PathBuf::from("/workspace/out.txt"));
-                assert_eq!(content, "hi");
-            }
-            other => panic!("expected FileWrite, got {other:?}"),
-        }
+    fn bash_and_write_translate() {
+        let (_ws, _st, p) = fx();
+        let call = to_tool_call("bash", &serde_json::json!({ "command": "echo hello" }), "", &p).unwrap();
+        assert!(matches!(call, ToolCall::Gated(Proposal::ShellCommand { command }) if command == "echo hello"));
+        let call = to_tool_call("write", &serde_json::json!({ "path": "@out.txt", "content": "hi" }), "", &p).unwrap();
+        assert!(
+            matches!(call, ToolCall::Gated(Proposal::FileWrite { path, content: Some(c) }) if path == std::path::Path::new("out.txt") && c == "hi")
+        );
     }
 
     #[test]
-    fn bash_missing_command_field_errors_instead_of_guessing() {
-        let result = to_proposal("bash", &serde_json::json!({}));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn edit_input_reconstructs_full_resulting_content() {
-        let dir = tempfile::tempdir().unwrap();
-        let file_path = dir.path().join("out.txt");
-        std::fs::write(&file_path, "hello world").unwrap();
-        let input = serde_json::json!({
-            "path": file_path.to_str().unwrap(),
-            "edits": [{ "oldText": "world", "newText": "there" }],
-        });
-
-        let proposal = to_proposal("edit", &input).unwrap();
-
-        match proposal {
-            Some(Proposal::FileWrite { path, content }) => {
-                assert_eq!(path, file_path);
-                assert_eq!(content, "hello there");
-            }
-            other => panic!("expected FileWrite, got {other:?}"),
-        }
+    fn missing_fields_error_instead_of_guessing() {
+        let (_ws, _st, p) = fx();
+        assert!(to_tool_call("bash", &serde_json::json!({}), "", &p).is_err());
+        assert!(to_tool_call("edit", &serde_json::json!({ "path": "x" }), "", &p).is_err());
     }
 
     #[test]
     fn edit_applies_multiple_non_overlapping_edits_against_the_original() {
-        let dir = tempfile::tempdir().unwrap();
-        let file_path = dir.path().join("out.txt");
-        std::fs::write(&file_path, "one two three").unwrap();
-        let input = serde_json::json!({
-            "path": file_path.to_str().unwrap(),
-            "edits": [
-                { "oldText": "one", "newText": "1" },
-                { "oldText": "three", "newText": "3" },
-            ],
-        });
-
-        let proposal = to_proposal("edit", &input).unwrap();
-
-        match proposal {
-            Some(Proposal::FileWrite { content, .. }) => assert_eq!(content, "1 two 3"),
-            other => panic!("expected FileWrite, got {other:?}"),
-        }
+        let (ws, _st, p) = fx();
+        std::fs::write(ws.path().join("f.txt"), "alpha beta gamma").unwrap();
+        let input = serde_json::json!({ "path": "f.txt", "edits": [
+            { "oldText": "alpha", "newText": "A" }, { "oldText": "gamma", "newText": "G" }
+        ]});
+        let call = to_tool_call("edit", &input, "", &p).unwrap();
+        assert!(matches!(call, ToolCall::Gated(Proposal::FileWrite { content: Some(c), .. }) if c == "A beta G"));
     }
 
     #[test]
     fn edit_with_non_unique_old_text_errors_instead_of_guessing() {
-        let dir = tempfile::tempdir().unwrap();
-        let file_path = dir.path().join("out.txt");
-        std::fs::write(&file_path, "a a").unwrap();
-        let input = serde_json::json!({
-            "path": file_path.to_str().unwrap(),
-            "edits": [{ "oldText": "a", "newText": "b" }],
-        });
-
-        assert!(to_proposal("edit", &input).is_err());
+        let (ws, _st, p) = fx();
+        std::fs::write(ws.path().join("f.txt"), "a a").unwrap();
+        let input = serde_json::json!({ "path": "f.txt", "edits": [{ "oldText": "a", "newText": "b" }] });
+        assert!(to_tool_call("edit", &input, "", &p).is_err());
     }
 
     #[test]
-    fn edit_missing_edits_field_errors_instead_of_guessing() {
-        let input = serde_json::json!({ "path": "/workspace/out.txt" });
-        assert!(to_proposal("edit", &input).is_err());
+    fn pi_path_normalisation_matches_pi() {
+        assert_eq!(normalize_pi_path("@src/x.rs"), PathBuf::from("src/x.rs"));
+        assert_eq!(normalize_pi_path("a\u{202F}b"), PathBuf::from("a b"));
+        if let Some(home) = std::env::var_os("HOME") {
+            assert_eq!(normalize_pi_path("~/.ssh/id_rsa"), PathBuf::from(home).join(".ssh/id_rsa"));
+        }
+    }
+
+    #[test]
+    fn unknown_tools_are_unknown() {
+        let (_ws, _st, p) = fx();
+        assert!(matches!(to_tool_call("subagent", &serde_json::json!({}), "", &p).unwrap(), ToolCall::Unknown));
     }
 }

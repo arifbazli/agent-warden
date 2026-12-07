@@ -13,17 +13,11 @@ fn main() -> anyhow::Result<()> {
 
     println!("ingested: {}", report.ingested.len());
     for t in &report.ingested {
-        println!(
-            "  [{}] {} ({}) — guid {} — platform: {}",
-            t.id, t.name, t.source, t.guid, t.platform
-        );
+        println!("  [{}] {} ({}) — guid {} — platform: {}", t.id, t.name, t.source, t.guid, t.platform);
     }
 
     println!("excluded by scope (never fetched): {:?}", report.excluded_by_scope);
-    println!(
-        "allowed but no upstream definition found (honest negative result): {:?}",
-        report.not_found_upstream
-    );
+    println!("allowed but no upstream definition found (honest negative result): {:?}", report.not_found_upstream);
 
     Ok(())
 }

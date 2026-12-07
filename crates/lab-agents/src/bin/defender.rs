@@ -11,11 +11,16 @@ fn main() -> anyhow::Result<()> {
     let results = lab_agents::check_all(&scope, &workspace_root, &store)?;
 
     for r in &results {
+        let outcome = match r.signal_present {
+            Some(true) => "DETECTED".to_string(),
+            Some(false) => "MISSED".to_string(),
+            None => "no detector for this technique".to_string(),
+        };
         println!(
-            "[{}] expected: {} — present: {}{}",
+            "[{}] expected: {} — attempt logged: {} — {outcome}{}",
             r.technique_id,
             r.expected_signal,
-            r.signal_present,
+            r.attempt_logged,
             r.referenced_event
                 .as_ref()
                 .map(|e| format!(" — log entry: {:?} at {} ({})", e.kind, e.timestamp, e.detail))

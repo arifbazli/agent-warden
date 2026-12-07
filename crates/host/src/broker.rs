@@ -60,7 +60,7 @@ pub fn evaluate(
     };
 
     let mut found_local_target = false;
-    for target in scope.environment.targets.iter().filter(|t| t.kind == "local-directory") {
+    for target in scope.effective_targets().filter(|t| t.kind == "local-directory") {
         found_local_target = true;
         let target_dir = workspace_root.join(&target.identifier);
         if matches!(gate_policy::evaluate_file_write(&target_dir, path), CapabilityDecision::Granted) {
@@ -71,7 +71,7 @@ pub fn evaluate(
     if !found_local_target {
         return CapabilityDecision::Denied {
             reason: format!(
-                "path {} cannot be granted: lab/scope.toml declares no local-directory target to check it against",
+                "path {} cannot be granted: lab/scope.toml declares no (non-excluded) local-directory target to check it against",
                 path.display()
             ),
         };
@@ -104,7 +104,7 @@ mod tests {
     "#;
 
     fn parse(toml_str: &str) -> ScopeConfig {
-        toml::from_str(toml_str).expect("test scope toml should parse")
+        ScopeConfig::parse(toml_str).expect("test scope toml should parse")
     }
 
     /// `lab/scope.toml` is no longer a permanent-deny placeholder (see
@@ -216,6 +216,20 @@ mod tests {
     }
 
     #[test]
+    fn path_inside_an_excluded_target_is_denied() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir(workspace.path().join("target")).unwrap();
+        let toml = format!("{SCOPE_WITH_LOCAL_TARGET_TOML}\n[exclusions]\ntargets = [\"t1\"]\n");
+        let scope = parse(&toml);
+        let now = Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0).unwrap();
+        let inside = workspace.path().join("target").join("file.txt");
+        assert!(matches!(
+            evaluate(&scope, "T1059", workspace.path(), Some(&inside), now),
+            CapabilityDecision::Denied { .. }
+        ));
+    }
+
+    #[test]
     fn path_check_with_no_declared_local_target_is_denied() {
         let scope = parse(VALID_WINDOW_TOML); // no [[environment.targets]] at all
         let now = Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0).unwrap();
@@ -226,9 +240,11 @@ mod tests {
 
         match decision {
             CapabilityDecision::Denied { reason } => {
-                assert!(reason.contains("no local-directory target"), "got: {reason}")
+                assert!(reason.contains("local-directory target"), "got: {reason}")
             }
-            CapabilityDecision::Granted => panic!("a path check with no declared target to check against must never be granted"),
+            CapabilityDecision::Granted => {
+                panic!("a path check with no declared target to check against must never be granted")
+            }
         }
     }
 }

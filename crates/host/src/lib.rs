@@ -8,10 +8,12 @@
 //! override one.
 
 mod broker;
+mod gate_config;
 mod gate_policy;
 pub mod gate_verdict;
 mod scope;
 
 pub use broker::{evaluate, CapabilityDecision};
-pub use gate_policy::evaluate_file_write;
+pub use gate_config::{default_audit_db_path, GatePolicy, DEFAULT_MAX_WRITE_BYTES, DEFAULT_PROTECTED_PATHS};
+pub use gate_policy::{evaluate_containment, evaluate_file_write, resolve_path};
 pub use scope::{Account, Environment, Exclusions, Network, ScopeConfig, Target, Techniques, Validity};

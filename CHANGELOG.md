@@ -9,6 +9,60 @@ yet cut a release.
 
 ## [Unreleased]
 
+### 2026-12-07 — security audit fixes
+
+**Breaking:** adapters now require an operator-pinned workspace root
+(`--workspace-root` / `RAS_WORKSPACE_ROOT`) and store the audit log outside
+the workspace by default; `gate_pipeline::review` and the adapters'
+`handle_hook` take a `host::GatePolicy`; `Proposal::FileWrite.content` is
+now `Option<String>`.
+
+- **Critical**
+  - Workspace root is pinned by the operator, never taken from the hook
+    payload. The payload `cwd` is only a base for relative paths and must
+    itself resolve inside the root.
+  - Shell gate rewritten from a 4-entry substring denylist to a parsed,
+    allowlist-based policy with per-program argument rules and path checks
+    on every argument, redirection and glob match (`gate_pipeline::shell_policy`).
+  - Unknown tools are denied by default in every adapter (previously
+    allowed); Claude `MultiEdit`/`NotebookEdit`/`Read`/`Glob`/`Grep`/`LS`,
+    Copilot `create`/`edit`/`view`, and Pi `read`/`grep`/`find`/`ls` are now gated.
+  - Protected paths (`.git`, `.claude`, `.pi`, `.github`, `.audit`, …)
+    can't be written, so an agent can't disable its own gate; the audit
+    store moved outside the workspace and gained a hash chain (optionally
+    HMAC-keyed) with `AuditStore::verify_chain`.
+  - Relative paths resolve against the harness cwd (Pi `@`/`~` handled like
+    Pi itself), not the gate process's cwd. Dangling symlinks are refused.
+- **High**
+  - Removed the WASI "dry-run" (it could never fail) in favour of real
+    content checks: size limit, NUL bytes, secret material.
+  - `[exclusions].targets` is now enforced; scope files reject unknown
+    keys, inverted validity windows and unknown target types.
+  - Verifier decides from structured `EventKind`s only (no more
+    `detail.contains("present: true")`), considers only queued techniques,
+    and adds `Verdict::Inconclusive`. The defender no longer reports
+    "attempt was logged" as a detection (`DetectionUnsupported`).
+  - Atomic Red Team fetches are pinned to a commit, technique ids are
+    validated before use in URLs, and downloads are size-capped.
+- **Medium**
+  - `AuditStore::open` retries on lock contention (parallel hooks) and
+    creates parent directories; per-subject index replaces whole-log scans.
+  - Lab sandbox: engine/module compiled once per process; fuel and memory limits.
+  - Pi bridge requires a shared token (constant-time compare), caps request
+    size, and the TS shim uses `ctx.cwd` and a fetch timeout.
+  - Not-yet-existing nested directories inside the workspace are allowed.
+  - Fixed: Copilot `HookInput` now actually parses the documented camelCase
+    payload (`toolName`/`toolArgs`), plus the snake_case aliases.
+- **CI / hygiene**
+  - CI runs on push to `main` as well as PRs; adds rustfmt, cargo-deny,
+    caching, a (non-blocking) Windows test job, least-privilege
+    `permissions`, SHA-pinned actions, and Dependabot.
+  - `cargo update` within semver clears all open RustSec vulnerabilities
+    (wasmtime 48.0.0 → 48.0.11, rustls, rustls-webpki, url, webpki-roots).
+  - Dual MIT/Apache-2.0 license; `rustfmt.toml`; devcontainer installs
+    `wasm32-wasip1`; stale docs (CONTEXT.md status section, WASI P2
+    references) updated.
+
 ### 2026-08-26
 
 - Technical debt 3/3: designed and implemented a real execution engine for

@@ -22,9 +22,13 @@
 # — see host/src/broker.rs. What's still NOT real: `research_agent::Technique`
 # carries no per-technique path, so `lab-agents::attempt_all` checks every
 # attempt against this scope's declared target as a whole, not a specific
-# per-technique file; and there is still no wasmtime/WASI-P2 execution
-# engine, so a granted, path-clean technique still doesn't actually run —
-# see lab-agents' attacker.rs doc comment for that separate, disclosed gap.
+# per-technique file; and only the synthetic proving technique has a real
+# (wasmtime/WASI Preview 1) execution path, so a granted real technique still
+# doesn't actually run — see lab-agents' crate docs for that disclosed gap.
+#
+# Unknown keys are rejected when this file is loaded (a typo must never
+# silently drop an exclusion), and `[exclusions].targets` (target ids) is
+# enforced: an excluded target is never granted.
 
 [environment]
 # Human-readable name for this lab environment, used in audit log entries.

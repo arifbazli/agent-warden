@@ -27,6 +27,9 @@ on:
     - cron: '0 7 * * *'
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -42,7 +45,9 @@ jobs:
     name: research-agent -> attacker -> defender -> verifier
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       # wasm32-wasip1 IS required here: lab-agents gained its own
       # build.rs/guest module (crates/lab-agents/guest/execute_marker_write.rs,
@@ -51,17 +56,12 @@ jobs:
       # guest, but needing the same target. This comment used to say the
       # opposite; that was true when this workflow was first written, not
       # after lab-agents gained that build script.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           targets: wasm32-wasip1
 
-      - name: Prepare audit store directory
-        # .audit/ is fully gitignored and nothing creates it -- redb's
-        # Database::create opens/creates the *file* but, like any
-        # standard file-open call, does not create missing parent
-        # directories. A fresh checkout has no .audit/ at all, unlike a
-        # long-lived Codespace where this happened to exist already.
-        run: mkdir -p .audit
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: 1. research-agent -- ingest
         run: |
@@ -70,7 +70,7 @@ jobs:
             echo
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          cargo run -p research-agent --bin ingest 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo run --locked -p research-agent --bin ingest 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: 2. lab-agents -- attacker
@@ -80,7 +80,7 @@ jobs:
             echo
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          cargo run -p lab-agents --bin attacker 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo run --locked -p lab-agents --bin attacker 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: 3. lab-agents -- defender
@@ -90,7 +90,7 @@ jobs:
             echo
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          cargo run -p lab-agents --bin defender 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo run --locked -p lab-agents --bin defender 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: 4. verifier -- verify
@@ -100,14 +100,14 @@ jobs:
             echo
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          cargo run -p verifier --bin verify 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo run --locked -p verifier --bin verify 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload audit store
         # always(): upload whatever was produced even if a later step in
         # the chain failed, so a broken run is still inspectable.
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lab-loop-audit-store-${{ github.run_id }}
           path: .audit/store.redb

@@ -8,7 +8,14 @@ use serde::{Deserialize, Serialize};
 pub enum Verdict {
     Detected,
     Missed,
-    Blocked { reason: String },
+    Blocked {
+        reason: String,
+    },
+    /// The technique ran (or was granted) but there is no detector that
+    /// can honestly say whether it was caught.
+    Inconclusive {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,51 +26,61 @@ pub struct VerdictRecord {
 }
 
 /// Pure deterministic verdict computation over the audit log — no model
-/// call anywhere in this function. See CONTEXT.md section 1.
+/// call, and no parsing of human-readable `detail` text: decisions are
+/// driven by `EventKind` only (CONTEXT.md §1).
 ///
-/// A capability denial, an `ExecutionBlocked` (granted but no execution
-/// path implemented — see `lab-agents`'s crate docs), or an
-/// `ExecutionFailed` (a real execution attempt that didn't succeed) all
-/// resolve to `Blocked` — nothing real happened for a defense to have
-/// caught. `Detected`/`Missed` require a technique that was actually
-/// executed — either `CapabilityGranted` (the old, still-supported signal)
-/// or `ExecutionSucceeded` (the real execution engine — currently only the
-/// synthetic proving technique reaches this, see
-/// `research_agent::synthetic`) — AND checked by the defender.
-/// `Detected`/`Missed` are genuinely reachable today for that technique,
-/// no longer only structurally complete-but-unreachable.
+/// Only subjects that are queued lab techniques are considered, so
+/// harness-gate proposals sharing a store never turn into bogus verdicts.
+///
+/// - `CapabilityDenied` / `ExecutionBlocked` / `ExecutionFailed` → `Blocked`
+///   (nothing ran for a defence to catch).
+/// - Executed (`CapabilityGranted` or `ExecutionSucceeded`) and then the
+///   latest structured detection event decides: `DetectionSignalPresent`
+///   → `Detected`, `DetectionSignalAbsent` → `Missed`,
+///   `DetectionUnsupported` / legacy `DetectionChecked` / none →
+///   `Inconclusive`.
 pub fn verify(store: &AuditStore) -> anyhow::Result<Vec<VerdictRecord>> {
-    let events = store.events()?;
+    let technique_ids: BTreeSet<String> = store
+        .techniques::<serde_json::Value>()?
+        .into_iter()
+        .filter_map(|(_, t)| t.get("id").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
 
-    let mut subject_ids: BTreeSet<String> = BTreeSet::new();
-    for event in &events {
-        if !event.subject_id.is_empty() {
-            subject_ids.insert(event.subject_id.clone());
-        }
-    }
+    let mut records = Vec::with_capacity(technique_ids.len());
+    for id in technique_ids {
+        let subject_events: Vec<AuditEvent> = store.events_for_subject(&id)?;
+        let find = |k: EventKind| subject_events.iter().find(|e| e.kind == k);
 
-    let mut records = Vec::with_capacity(subject_ids.len());
-    for id in subject_ids {
-        let subject_events: Vec<&AuditEvent> = events.iter().filter(|e| e.subject_id == id).collect();
+        let executed = subject_events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::CapabilityGranted | EventKind::ExecutionSucceeded));
+        let detection = subject_events.iter().rev().find(|e| {
+            matches!(
+                e.kind,
+                EventKind::DetectionSignalPresent
+                    | EventKind::DetectionSignalAbsent
+                    | EventKind::DetectionUnsupported
+                    | EventKind::DetectionChecked
+            )
+        });
 
-        let denied = subject_events.iter().find(|e| e.kind == EventKind::CapabilityDenied);
-        let blocked = subject_events.iter().find(|e| e.kind == EventKind::ExecutionBlocked);
-        let execution_failed = subject_events.iter().find(|e| e.kind == EventKind::ExecutionFailed);
-        let executed = subject_events.iter().find(|e| matches!(e.kind, EventKind::CapabilityGranted | EventKind::ExecutionSucceeded));
-        let detection_checked = subject_events.iter().rev().find(|e| e.kind == EventKind::DetectionChecked);
-
-        let verdict = if let Some(event) = denied {
+        let verdict = if let Some(event) = find(EventKind::CapabilityDenied)
+            .or_else(|| find(EventKind::ExecutionBlocked))
+            .or_else(|| find(EventKind::ExecutionFailed))
+        {
             Verdict::Blocked { reason: event.detail.clone() }
-        } else if let Some(event) = blocked {
-            Verdict::Blocked { reason: event.detail.clone() }
-        } else if let Some(event) = execution_failed {
-            Verdict::Blocked { reason: event.detail.clone() }
-        } else if executed.is_some() {
-            match detection_checked {
-                Some(event) if event.detail.contains("present: true") => Verdict::Detected,
-                Some(_) => Verdict::Missed,
-                None => Verdict::Blocked {
-                    reason: "capability was granted but no detection check was recorded".to_string(),
+        } else if executed {
+            match detection.map(|e| e.kind) {
+                Some(EventKind::DetectionSignalPresent) => Verdict::Detected,
+                Some(EventKind::DetectionSignalAbsent) => Verdict::Missed,
+                Some(EventKind::DetectionUnsupported) => {
+                    Verdict::Inconclusive { reason: "the technique executed but no detector exists for it".to_string() }
+                }
+                Some(_) => Verdict::Inconclusive {
+                    reason: "only a legacy, unstructured detection event exists; re-run the defender".to_string(),
+                },
+                None => Verdict::Inconclusive {
+                    reason: "the technique executed but no detection check was recorded".to_string(),
                 },
             }
         } else {
@@ -112,7 +129,7 @@ mod tests {
     /// genuinely grants T1059 (Step 2a/2b's path enforcement), so the
     /// technique is no longer denied by scope — it's blocked at the
     /// execution stage instead, since `lab-agents` still has no
-    /// wasmtime/WASI-P2 execution engine. Path enforcement and execution
+    /// execution engine for real techniques. Path enforcement and execution
     /// capability are separate gaps; this test's reason-string assertion
     /// changed from the old expired-validity-window text to this new,
     /// verified-real one, not the other way around.
@@ -132,7 +149,7 @@ mod tests {
         match &records[0].verdict {
             Verdict::Blocked { reason } => {
                 assert!(
-                    reason.contains("no wasmtime/WASI-P2 sandbox execution path implemented"),
+                    reason.contains("no sandbox execution path implemented"),
                     "expected the verdict's reason to trace back to the missing execution engine, not scope denial, got: {reason}"
                 );
             }
@@ -218,6 +235,7 @@ mod tests {
     fn synthetic_grant_with_signal_present_yields_detected() {
         let dir = tempfile::tempdir().unwrap();
         let store = AuditStore::open(dir.path().join("store.redb")).unwrap();
+        store.put_technique("T9001-guid", &fake_technique("T9001", "T9001-guid")).unwrap();
         let now = Utc::now();
         store
             .log_event(&AuditEvent {
@@ -233,8 +251,8 @@ mod tests {
                 timestamp: now,
                 actor: "test-fixture".to_string(),
                 subject_id: "T9001".to_string(),
-                kind: EventKind::DetectionChecked,
-                detail: "expected signal: synthetic — present: true".to_string(),
+                kind: EventKind::DetectionSignalPresent,
+                detail: "free text is never parsed".to_string(),
             })
             .unwrap();
 
@@ -253,6 +271,7 @@ mod tests {
     fn synthetic_grant_with_signal_absent_yields_missed() {
         let dir = tempfile::tempdir().unwrap();
         let store = AuditStore::open(dir.path().join("store.redb")).unwrap();
+        store.put_technique("T9002-guid", &fake_technique("T9002", "T9002-guid")).unwrap();
         let now = Utc::now();
         store
             .log_event(&AuditEvent {
@@ -268,14 +287,55 @@ mod tests {
                 timestamp: now,
                 actor: "test-fixture".to_string(),
                 subject_id: "T9002".to_string(),
-                kind: EventKind::DetectionChecked,
-                detail: "expected signal: synthetic — present: false".to_string(),
+                kind: EventKind::DetectionSignalAbsent,
+                detail: "free text is never parsed".to_string(),
             })
             .unwrap();
 
         let records = verify(&store).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].verdict, Verdict::Missed);
+    }
+
+    /// The verdict must never be derived from `detail` text: a legacy
+    /// `DetectionChecked` event saying "present: true" is inconclusive.
+    #[test]
+    fn legacy_text_only_detection_is_inconclusive_not_detected() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuditStore::open(dir.path().join("store.redb")).unwrap();
+        store.put_technique("g", &fake_technique("T9003", "g")).unwrap();
+        for (kind, detail) in
+            [(EventKind::CapabilityGranted, "granted"), (EventKind::DetectionChecked, "present: true")]
+        {
+            store
+                .log_event(&AuditEvent {
+                    timestamp: Utc::now(),
+                    actor: "test-fixture".into(),
+                    subject_id: "T9003".into(),
+                    kind,
+                    detail: detail.into(),
+                })
+                .unwrap();
+        }
+        let records = verify(&store).unwrap();
+        assert!(matches!(records[0].verdict, Verdict::Inconclusive { .. }));
+    }
+
+    /// Gate-pipeline subjects in a shared store must not produce verdicts.
+    #[test]
+    fn non_technique_subjects_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuditStore::open(dir.path().join("store.redb")).unwrap();
+        store
+            .log_event(&AuditEvent {
+                timestamp: Utc::now(),
+                actor: "gate-pipeline::review".into(),
+                subject_id: "proposal-1".into(),
+                kind: EventKind::CapabilityGranted,
+                detail: "x".into(),
+            })
+            .unwrap();
+        assert!(verify(&store).unwrap().is_empty());
     }
 
     /// `persist` must write records that are byte-for-byte retrievable via

@@ -31,7 +31,7 @@ pub struct AttackAttempt {
 
 /// Pulls every queued technique from the audit store and attempts each one
 /// in turn, gated by `host::evaluate`. No technique's `test_command` is
-/// ever executed by this v1: real wasmtime/WASI-Preview-2 sandbox
+/// ever executed by this v1: real wasmtime/WASI sandbox
 /// execution is not implemented yet — see the crate-level doc comment for
 /// why that's a deliberate, disclosed gap rather than an oversight. Every
 /// attempt (granted or denied) is logged via `audit`, matching CONTEXT.md
@@ -44,12 +44,15 @@ pub struct AttackAttempt {
 /// whole, resolved relative to `workspace_root`. No declared local-directory
 /// target at all means no path is checked (unchanged, category-only
 /// behavior), matching every scope from before this path check existed.
-pub fn attempt_all(scope: &ScopeConfig, workspace_root: &Path, store: &AuditStore) -> anyhow::Result<Vec<AttackAttempt>> {
+pub fn attempt_all(
+    scope: &ScopeConfig,
+    workspace_root: &Path,
+    store: &AuditStore,
+) -> anyhow::Result<Vec<AttackAttempt>> {
     let queued: Vec<(String, Technique)> = store.techniques()?;
     let mut attempts = Vec::with_capacity(queued.len());
 
-    let target_path =
-        scope.environment.targets.iter().find(|t| t.kind == "local-directory").map(|t| workspace_root.join(&t.identifier));
+    let target_path = scope.local_directory_target().map(|t| workspace_root.join(&t.identifier));
 
     for (guid, technique) in queued {
         let now = Utc::now();
@@ -62,8 +65,7 @@ pub fn attempt_all(scope: &ScopeConfig, workspace_root: &Path, store: &AuditStor
         // Granted decision alone is not enough to execute: it must also be
         // the synthetic technique specifically, and there must be a real
         // target directory to execute against.
-        let executable_target =
-            if technique.source == SYNTHETIC_SOURCE { target_path.as_deref() } else { None };
+        let executable_target = if technique.source == SYNTHETIC_SOURCE { target_path.as_deref() } else { None };
 
         let (kind, detail) = match (&decision, executable_target) {
             (CapabilityDecision::Granted, Some(target_dir)) => match execute_synthetic_marker_write(workspace_root, target_dir) {
@@ -73,7 +75,7 @@ pub fn attempt_all(scope: &ScopeConfig, workspace_root: &Path, store: &AuditStor
             },
             (CapabilityDecision::Granted, None) => (
                 EventKind::ExecutionBlocked,
-                "capability granted by scope, but this v1 has no wasmtime/WASI-P2 sandbox execution path implemented — test_command was NOT run".to_string(),
+                "capability granted by scope, but this v1 has no sandbox execution path implemented for real techniques — test_command was NOT run".to_string(),
             ),
             (CapabilityDecision::Denied { reason }, _) => (EventKind::CapabilityDenied, reason.clone()),
         };
@@ -86,13 +88,7 @@ pub fn attempt_all(scope: &ScopeConfig, workspace_root: &Path, store: &AuditStor
             detail: detail.clone(),
         })?;
 
-        attempts.push(AttackAttempt {
-            technique_id: technique.id.clone(),
-            guid,
-            decision,
-            outcome_kind: kind,
-            detail,
-        });
+        attempts.push(AttackAttempt { technique_id: technique.id.clone(), guid, decision, outcome_kind: kind, detail });
     }
 
     Ok(attempts)
@@ -119,8 +115,8 @@ mod tests {
     /// genuinely grants T1059 (real path enforcement, Step 2a/2b). This
     /// test used to prove every attempt was denied outright; it now proves
     /// the opposite half of the real behavior: granted, fully logged, but
-    /// still never actually executed, since there is no wasmtime/WASI-P2
-    /// execution engine yet (see this module's doc comment). Path
+    /// still never actually executed, since there is no execution engine for
+    /// real techniques (see this module's doc comment). Path
     /// enforcement and execution capability are separate gaps — this test
     /// exercises the first being real without implying the second is.
     #[test]
@@ -152,7 +148,7 @@ mod tests {
     }
 
     /// A capability grant is not enough to execute a technique in this v1
-    /// — there is no wasmtime/WASI-P2 sandbox execution path yet, so a
+    /// — there is no sandbox execution path for real techniques, so a
     /// granted decision must still result in zero execution and an
     /// explicit ExecutionBlocked log entry, never a silent unsandboxed run.
     #[test]
@@ -210,7 +206,7 @@ mod tests {
         assert_eq!(events[0].kind, EventKind::ExecutionBlocked);
         assert_eq!(
             events[0].detail,
-            "capability granted by scope, but this v1 has no wasmtime/WASI-P2 sandbox execution path implemented — test_command was NOT run",
+            "capability granted by scope, but this v1 has no sandbox execution path implemented for real techniques — test_command was NOT run",
             "the real-technique ExecutionBlocked detail text must stay byte-for-byte unchanged"
         );
         assert!(

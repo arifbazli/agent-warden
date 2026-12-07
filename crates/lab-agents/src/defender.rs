@@ -24,94 +24,71 @@ fn expected_signal(category: &str) -> &'static str {
 pub struct DetectionResult {
     pub technique_id: String,
     pub expected_signal: &'static str,
-    pub signal_present: bool,
-    /// The specific log entry that satisfied the check, if any.
+    /// Whether the attacker's attempt was observably logged at all.
+    pub attempt_logged: bool,
+    /// The detection outcome, **only** for techniques with a real,
+    /// independent post-condition check: `Some(true)` = detected,
+    /// `Some(false)` = missed. `None` means no detector exists for this
+    /// technique, so no detection claim is made either way — reporting
+    /// "attempt was logged" as "detected" would be circular.
+    pub signal_present: Option<bool>,
+    /// The attempt log entry this result refers to, if any.
     pub referenced_event: Option<AuditEvent>,
 }
 
-/// For every queued technique, checks whether the expected capability-
-/// decision signal was logged.
+/// For every queued technique, records a structured detection result.
 ///
-/// The matcher recognizes `ExecutionBlocked` alongside
-/// `CapabilityGranted`/`CapabilityDenied`, found while preparing to
-/// populate a real `lab/scope.toml` for the first time: once a technique
-/// is genuinely granted but still blocked at the execution stage (no
-/// wasmtime/WASI-P2 engine exists yet — see attacker.rs's doc comment),
-/// the old matcher would have incorrectly reported `signal_present: false`
-/// for a technique that genuinely was attempted. `signal_present` means
-/// "the attempt was observably logged" — granted-but-blocked, denied
-/// outright, whichever — not "a real intrusion attempt was detected".
-///
-/// `ExecutionSucceeded`/`ExecutionFailed` are recognized the same way,
-/// added once a real execution path existed (the synthetic proving
-/// technique — see `research_agent::synthetic`): either one means the
-/// attempt was genuinely, observably logged, regardless of whether the
-/// sandboxed operation itself succeeded or failed.
-///
-/// For most techniques, `signal_present` is still a pure event-presence
-/// check — any technique `attacker::attempt_all` actually processes will
-/// always log exactly one recognized event, so `signal_present` is only
-/// ever `false` for a technique that was queued but never attempted at
-/// all. **The synthetic proving technique is the one exception, and is
-/// genuinely content-aware**: `signal_present` is true only if BOTH (a) a
-/// recognized event was logged for it, AND (b) the real marker file this
-/// crate's sandbox actually writes still exists on disk, at the expected
-/// path, with exactly the expected content — checked fresh from disk on
-/// every call, not cached or inferred from the audit log. This makes
-/// `Missed` genuinely reachable: an `ExecutionSucceeded` event with the
-/// marker file deleted or tampered with afterward correctly reports
-/// `signal_present: false`, since the log claims something happened but
-/// the real, checkable world state says otherwise. Every other
-/// technique — everything from Atomic Red Team, including T1059 — has no
-/// defined "expected content" to check, so it keeps the original,
-/// unchanged event-presence-only behavior; content-awareness is never
-/// forced onto a technique that doesn't declare one.
-pub fn check_all(scope: &ScopeConfig, workspace_root: &Path, store: &AuditStore) -> anyhow::Result<Vec<DetectionResult>> {
-    let events = store.events()?;
+/// Only the synthetic proving technique has a real detector today: it
+/// checks, fresh from disk, that the marker file exists with exactly the
+/// expected content (so tampering or deletion after execution is a real
+/// `Missed`). Every other technique gets `DetectionUnsupported` — the
+/// defender doesn't pretend that "the attacker logged something" is a
+/// detection (CONTEXT.md §6, honest negative results).
+pub fn check_all(
+    scope: &ScopeConfig,
+    workspace_root: &Path,
+    store: &AuditStore,
+) -> anyhow::Result<Vec<DetectionResult>> {
     let queued: Vec<(String, research_agent::Technique)> = store.techniques()?;
-
-    let target_dir =
-        scope.environment.targets.iter().find(|t| t.kind == "local-directory").map(|t| workspace_root.join(&t.identifier));
+    let target_dir = scope.local_directory_target().map(|t| workspace_root.join(&t.identifier));
 
     let mut results = Vec::with_capacity(queued.len());
     for (_, technique) in queued {
-        let referenced_event = events
-            .iter()
-            .rev()
-            .find(|e| {
-                e.subject_id == technique.id
-                    && matches!(
-                        e.kind,
-                        EventKind::CapabilityGranted
-                            | EventKind::CapabilityDenied
-                            | EventKind::ExecutionBlocked
-                            | EventKind::ExecutionSucceeded
-                            | EventKind::ExecutionFailed
-                    )
-            })
-            .cloned();
+        let referenced_event = store.events_for_subject(&technique.id)?.into_iter().rev().find(|e| {
+            matches!(
+                e.kind,
+                EventKind::CapabilityGranted
+                    | EventKind::CapabilityDenied
+                    | EventKind::ExecutionBlocked
+                    | EventKind::ExecutionSucceeded
+                    | EventKind::ExecutionFailed
+            )
+        });
+        let attempt_logged = referenced_event.is_some();
 
-        let event_logged = referenced_event.is_some();
         let signal_present = if technique.source == research_agent::SYNTHETIC_SOURCE {
-            event_logged && marker_file_matches_expected_content(target_dir.as_deref())
+            Some(attempt_logged && marker_file_matches_expected_content(target_dir.as_deref()))
         } else {
-            event_logged
+            None
         };
 
+        let kind = match signal_present {
+            Some(true) => EventKind::DetectionSignalPresent,
+            Some(false) => EventKind::DetectionSignalAbsent,
+            None => EventKind::DetectionUnsupported,
+        };
         store.log_event(&AuditEvent {
             timestamp: Utc::now(),
             actor: "lab-agents::defender".to_string(),
             subject_id: technique.id.clone(),
-            kind: EventKind::DetectionChecked,
-            detail: format!(
-                "expected signal: {} — present: {signal_present}",
-                expected_signal(&technique.id)
-            ),
+            kind,
+            detail: format!("expected signal: {} — attempt logged: {attempt_logged}", expected_signal(&technique.id)),
         })?;
 
         results.push(DetectionResult {
             technique_id: technique.id.clone(),
             expected_signal: expected_signal(&technique.id),
+            attempt_logged,
             signal_present,
             referenced_event,
         });
@@ -168,9 +145,11 @@ mod tests {
         let results = check_all(&scope, std::path::Path::new("../.."), &store).unwrap();
 
         assert_eq!(results.len(), 1);
-        assert!(results[0].signal_present);
-        let referenced = results[0].referenced_event.as_ref().expect("signal_present implies a referenced event");
+        assert!(results[0].attempt_logged);
+        assert_eq!(results[0].signal_present, None, "T1059 has no detector, so no detection claim is made");
+        let referenced = results[0].referenced_event.as_ref().expect("attempt_logged implies a referenced event");
         assert_eq!(referenced.kind, EventKind::ExecutionBlocked);
+        assert!(store.events().unwrap().iter().any(|e| e.kind == EventKind::DetectionUnsupported));
     }
 
     /// A technique that was queued but never attempted (no capability
@@ -195,7 +174,7 @@ mod tests {
         let results = check_all(&scope, workspace.path(), &store).unwrap();
 
         assert_eq!(results.len(), 1);
-        assert!(!results[0].signal_present);
+        assert!(!results[0].attempt_logged);
         assert!(results[0].referenced_event.is_none());
     }
 
@@ -232,7 +211,11 @@ mod tests {
         let results = check_all(&scope, workspace.path(), &store).unwrap();
 
         assert_eq!(results.len(), 1);
-        assert!(results[0].signal_present, "the marker genuinely exists on disk, signal must be present");
+        assert_eq!(
+            results[0].signal_present,
+            Some(true),
+            "the marker genuinely exists on disk, signal must be present"
+        );
         assert_eq!(results[0].referenced_event.as_ref().unwrap().kind, EventKind::ExecutionSucceeded);
     }
 
@@ -262,7 +245,11 @@ mod tests {
         let results = check_all(&scope, workspace.path(), &store).unwrap();
 
         assert_eq!(results.len(), 1);
-        assert!(!results[0].signal_present, "the marker is genuinely gone, signal must be absent despite the logged ExecutionSucceeded event");
+        assert_eq!(
+            results[0].signal_present,
+            Some(false),
+            "the marker is genuinely gone, signal must be absent despite the logged ExecutionSucceeded event"
+        );
         assert_eq!(
             results[0].referenced_event.as_ref().unwrap().kind,
             EventKind::ExecutionSucceeded,
@@ -299,10 +286,8 @@ mod tests {
         let results = check_all(&scope, workspace.path(), &store).unwrap();
 
         assert_eq!(results.len(), 1);
-        assert!(
-            results[0].signal_present,
-            "T1059's ExecutionBlocked event must still count as present, with no marker file involved at all"
-        );
+        assert!(results[0].attempt_logged);
+        assert_eq!(results[0].signal_present, None, "no detector exists for T1059; no detection claim may be made");
         assert_eq!(results[0].referenced_event.as_ref().unwrap().kind, EventKind::ExecutionBlocked);
     }
 }
